@@ -1,0 +1,144 @@
+{
+  "$comment": "คู่มือขั้นตอนสำหรับ AI ทุกตัวที่จะแก้โปรแกรม 'หารกัน (HanKun)' — กฎที่ต้องทำตามอยู่ใน program-rules.json (อ่านก่อนไฟล์นี้) · ไฟล์นี้บอกขั้นตอนและคำสั่ง: before_update → while_editing → publish → verify_after_publish",
+  "guide_version": 1,
+  "project": {
+    "name": "หารกัน (HanKun)",
+    "description": "โปรแกรมเช็คลิสต์คนจ่ายเงิน หารค่าใช้จ่าย สร้าง QR พร้อมเพย์ เก็บสลิป — เว็บ static (HTML/CSS/JS ล้วน) ไม่มี build step ไม่มีเซิร์ฟเวอร์ รองรับทั้งเบราว์เซอร์ PWA และ Android APK",
+    "ui_language": "th",
+    "doc_language": "th"
+  },
+  "destination": {
+    "$comment": "ส่งการแก้ไขไปที่นี่ที่เดียว — push เข้า branch main แล้ว GitHub Actions จะตรวจกฎและสร้าง Release อัตโนมัติ",
+    "repo_url": "https://github.com/forwrketps01-crypto/hankun",
+    "git_remote": "origin",
+    "clone_url": "https://github.com/forwrketps01-crypto/hankun.git",
+    "branch": "main",
+    "site_url": "https://forwrketps01-crypto.github.io/hankun/",
+    "version_endpoint": "https://forwrketps01-crypto.github.io/hankun/version.json",
+    "deploy_workflow": ".github/workflows/deploy-pages.yml",
+    "deploy_workflow_name": "CI, Release & Pages",
+    "push_requires": "บัญชี GitHub ที่เป็นเจ้าของ repo หรือได้รับเชิญเป็น Collaborator (ตรวจด้วย: gh auth status)"
+  },
+  "continuity": {
+    "$comment": "ทำให้งานของทุกคน (คนและ AI) ต่อกันได้ ไม่ทับกัน",
+    "single_source_of_truth": "GitHub branch main คือของจริงเสมอ — โฟลเดอร์ในเครื่องใดก็ตามอาจล้าสมัย จึงต้องทำ before_update ทุกครั้ง",
+    "record_every_change": "ทุกเวอร์ชันต้องมี notes ใน js/version.js + หัวข้อใน CHANGELOG.md + commit message ขึ้นต้น vX.Y.Z — คนถัดไป (หรือ AI ตัวถัดไป) อ่านจากตรงนี้",
+    "unfinished_work": "ถ้างานยังไม่เสร็จ ห้าม push เข้า main — ให้ push ขึ้น branch wip/<ชื่อ>-<เรื่อง> หรือพักไว้ในเครื่องแล้วถามผู้ใช้",
+    "update_this_guide": "ถ้าเปลี่ยนโครงสร้างไฟล์ ขั้นตอน deploy หรือกติกา ให้แก้ไฟล์ ai-update-guide.json นี้ใน commit เดียวกัน และเพิ่ม guide_version"
+  },
+  "before_update": {
+    "$comment": "ต้องทำครบทุกข้อก่อนเริ่มแก้ไฟล์ — ห้ามข้าม",
+    "steps": [
+      {
+        "step": 0,
+        "do": "อ่าน program-rules.json ทั้งไฟล์ และเปิดระบบตรวจกฎ (R0)",
+        "command": "git config core.hooksPath .githooks"
+      },
+      {
+        "step": 1,
+        "do": "ตรวจว่าอยู่ใน git repo ที่ถูกต้อง",
+        "command": "git remote get-url origin",
+        "expect": "https://github.com/forwrketps01-crypto/hankun.git"
+      },
+      {
+        "step": 2,
+        "do": "ดึงข้อมูลล่าสุดจาก GitHub (ยังไม่แก้ไฟล์ในเครื่อง)",
+        "command": "git fetch origin --tags --prune"
+      },
+      {
+        "step": 3,
+        "do": "อ่านเวอร์ชันในเครื่องเทียบกับใน GitHub",
+        "commands": {
+          "local_version": "อ่าน js/version.js → ค่า version",
+          "remote_version": "git show origin/main:js/version.js → ค่า version"
+        }
+      },
+      {
+        "step": 4,
+        "do": "ตรวจสถานะในเครื่อง",
+        "commands": [
+          "git status --porcelain",
+          "git rev-list --left-right --count HEAD...origin/main"
+        ]
+      },
+      {
+        "step": 5,
+        "do": "ถ้า behind > 0 ให้ดึงของล่าสุดมารวม",
+        "command": "git pull --rebase --autostash origin main",
+        "on_conflict": "รัน git rebase --abort แล้วหยุด แจ้งผู้ใช้ว่ามีไฟล์ที่แก้ชนกัน พร้อมรายชื่อไฟล์ — ห้ามแก้ conflict เองโดยไม่ถาม"
+      },
+      {
+        "step": 6,
+        "do": "อ่านประวัติการแก้ล่าสุด เพื่อรู้ว่าคนอื่นทำอะไรไป",
+        "read": [
+          "CHANGELOG.md (3 เวอร์ชันบนสุด)"
+        ],
+        "command": "git log --oneline -10"
+      },
+      {
+        "step": 7,
+        "do": "อ่านไฟล์ที่จะแก้ทั้งไฟล์ (หรือส่วนที่เกี่ยวข้องทั้งหมด) ก่อนแก้"
+      }
+    ]
+  },
+  "file_map": {
+    "index.html": "โครงหน้าจอทั้งหมด, SVG icon sprite (<symbol id='i-...'>), modal ทุกตัว, CSP, ลำดับ <script defer>",
+    "styles.css": "สไตล์ทั้งหมด · ใช้ตัวแปร CSS ใน :root และ [data-theme='dark']",
+    "js/app.js": "ตรรกะหน้าจอทั้งหมด, event handlers, modal, AndroidBridge hooks",
+    "js/storage.js": "ชั้นข้อมูล (window.PayListStore): localStorage ('hankun_state_v1') + IndexedDB ('hankun_slips_db') + คำนวณยอด/หารบิล/CSV/LINE — ห้ามเปลี่ยน key (R4)",
+    "js/promptpay.js": "สร้าง payload QR พร้อมเพย์ (EMVCo + CRC16) และการ์ด PNG",
+    "js/qrcode.js": "ตัวสร้าง QR code (ISO/IEC 18004, ECC M, Versions 1–10 ออฟไลน์)",
+    "js/version.js": "เลขเวอร์ชันปัจจุบัน + notes (window.HANKUN_VERSION) — แหล่งความจริงเดียวของเวอร์ชัน",
+    "js/pwa.js": "ลงทะเบียน Service Worker, แถบแจ้งเวอร์ชันใหม่, ปุ่ม 'เช็คเวอร์ชัน' / 'อัปเดตโปรแกรม'",
+    "sw.js": "Service Worker แคช APP_SHELL สำหรับใช้งานออฟไลน์",
+    "manifest.webmanifest": "ข้อมูลติดตั้ง PWA",
+    "icons/": "ไอคอนแอป PWA",
+    "android/": "โปรเจกต์ Android WebView (MainActivity.java, ShareFileProvider.java, res/, build-apk.ps1) สำหรับสร้าง HanKun-vX.Y.Z.apk (ห้าม commit *.jks / *.apk)",
+    "CHANGELOG.md": "ประวัติการแก้ไข (เวอร์ชันใหม่อยู่บนสุด)",
+    "UPDATE.bat / tools/update.ps1": "เมนูอัปเดตและส่งงานขึ้น Git สำหรับผู้ใช้ Windows",
+    "OPEN-HANKUN.bat": "git pull --ff-only แล้วเปิด index.html ในเบราว์เซอร์",
+    ".github/workflows/deploy-pages.yml": "ตรวจกฎ R2/R3/R7, สร้าง GitHub Release อัตโนมัติ และ deploy GitHub Pages (เมื่อ repo เป็น Public)",
+    "program-rules.json": "กฎการแก้ไขโปรแกรม (R0–R9)",
+    "ai-update-guide.json": "ไฟล์นี้ — คู่มือสำหรับ AI",
+    "edit-from-anywhere.json": "วิธีแก้จากเครื่อง/คน/AI/แหล่งอื่น + จองงานใน Issues + ส่งต่องานค้าง",
+    "tools/check-rules.sh": "สคริปต์ตรวจกฎ (pre-commit / pre-push / ci)",
+    ".githooks/": "git hook: pre-commit (R1) และ pre-push (R1/R2/R3)",
+    "CLAUDE.md / AGENTS.md / GEMINI.md / .github/copilot-instructions.md": "ตัวชี้ให้ AI แต่ละเจ้าอ่านกฎก่อนเริ่มงาน"
+  },
+  "while_editing": {
+    "test_locally": {
+      "command": "python -m http.server 8080 --bind 127.0.0.1",
+      "open": "http://localhost:8080/",
+      "syntax_check": "node -e \"for (const f of ['js/qrcode.js','js/promptpay.js','js/storage.js','js/app.js','js/version.js','js/pwa.js','sw.js']) new (require('vm').Script)(require('fs').readFileSync(f,'utf8'))\"",
+      "build_apk": "powershell -ExecutionPolicy Bypass -File android/build-apk.ps1"
+    }
+  },
+  "publish": {
+    "files_to_update": {
+      "js/version.js": "แก้ version, date (YYYY-MM-DD), notes",
+      "CHANGELOG.md": "เพิ่มหัวข้อ '## vX.Y.Z — YYYY-MM-DD (ชื่อผู้แก้)' ไว้บนสุด"
+    },
+    "commands": [
+      "git fetch origin && git pull --rebase --autostash origin main",
+      "git add <ไฟล์ที่แก้> js/version.js CHANGELOG.md",
+      "git commit -m \"vX.Y.Z: <สรุปสั้น>\" -m \"- <รายการ 1>\"",
+      "git tag -a vX.Y.Z -m vX.Y.Z",
+      "git push origin HEAD:main --follow-tags"
+    ]
+  },
+  "verify_after_publish": {
+    "steps": [
+      {
+        "do": "รอ workflow เสร็จและต้องผ่าน",
+        "commands": [
+          "gh run list -R forwrketps01-crypto/hankun --limit 1",
+          "gh run watch <run-id> -R forwrketps01-crypto/hankun --exit-status"
+        ]
+      },
+      {
+        "do": "ตรวจว่า Release ถูกสร้าง",
+        "command": "gh release view vX.Y.Z -R forwrketps01-crypto/hankun"
+      }
+    ]
+  }
+}

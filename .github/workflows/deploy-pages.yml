@@ -1,0 +1,100 @@
+# ตรวจกฎ R2/R3/R7, สร้าง GitHub Release อัตโนมัติ และ deploy GitHub Pages (เมื่อ repo เป็น Public)
+name: CI, Release & Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: hankun-main
+  cancel-in-progress: true
+
+jobs:
+  check-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: R2 - block force push
+        if: github.event_name == 'push' && github.event.forced
+        run: |
+          echo "[X] R2: มีการ force push เข้า main — ห้ามเขียนทับประวัติงานของคนอื่น (ดู program-rules.json)"
+          exit 1
+
+      - name: R3 - program change must ship a new version
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: sh tools/check-rules.sh ci "$BEFORE_SHA" "$GITHUB_SHA"
+
+      - name: R7 - JavaScript syntax check
+        run: |
+          node -e "const fs=require('fs'), vm=require('vm'); for (const f of ['js/qrcode.js','js/promptpay.js','js/storage.js','js/app.js','js/version.js','js/pwa.js','sw.js']) new vm.Script(fs.readFileSync(f,'utf8'), {filename:f}); console.log('[OK] R7: Syntax check passed');"
+
+  release:
+    needs: check-rules
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate version.js and create GitHub Release if new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          node -e "globalThis.window=globalThis; require('./js/version.js'); const v=globalThis.HANKUN_VERSION; if(!v || !/^\d+\.\d+\.\d+$/.test(v.version)) throw new Error('bad version'); require('fs').writeFileSync('version.tmp.json', JSON.stringify(v, null, 2));"
+          VER=$(node -p "JSON.parse(require('fs').readFileSync('version.tmp.json','utf8')).version")
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            echo "Release v$VER มีอยู่แล้ว — ข้าม"
+            exit 0
+          fi
+          SITE_URL=""
+          if [ "$IS_PRIVATE" = "false" ]; then
+            SITE_URL="https://${OWNER}.github.io/${REPO_NAME}/"
+          fi
+          node tools/release-notes.js version.tmp.json "$SITE_URL" > release-notes.md
+          cat release-notes.md
+          SUMMARY=$(node -p "(JSON.parse(require('fs').readFileSync('version.tmp.json','utf8')).notes||[''])[0]")
+          gh release create "v$VER" --target "$GITHUB_SHA" --title "v$VER — $SUMMARY" --notes-file release-notes.md --latest
+
+  deploy-pages:
+    needs: check-rules
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare site folder
+        run: |
+          mkdir -p _site
+          cp -r index.html styles.css sw.js manifest.webmanifest .nojekyll js icons _site/
+          node -e "globalThis.window=globalThis; require('./js/version.js'); const v=globalThis.HANKUN_VERSION; require('fs').writeFileSync('_site/version.json', JSON.stringify(v, null, 2));"
+          APP_VER=$(node -p "JSON.parse(require('fs').readFileSync('_site/version.json','utf8')).version")
+          sed -i "s/var CACHE_VERSION = '[^']*';/var CACHE_VERSION = '${APP_VER}-${GITHUB_SHA::8}';/" _site/sw.js
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

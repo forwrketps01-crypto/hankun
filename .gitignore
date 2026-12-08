@@ -1,0 +1,12 @@
+_site/
+version.json
+android/build/
+android/assets/
+android/*.jks
+android/*.keystore
+*.apk
+*.idsig
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
