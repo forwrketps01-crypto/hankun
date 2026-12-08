@@ -57,6 +57,7 @@
     <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
     <symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
   </svg>
 
   <div class="app-shell">
@@ -87,6 +88,15 @@
 
       <!-- Global mini summary -->
       <div id="globalSummary" class="global-summary"></div>
+
+      <!-- Cross-list outstanding & underpaid overview trigger -->
+      <div class="sidebar-debt-cta">
+        <button type="button" id="btnOpenCrossDebt" class="btn btn-debt-overview btn-sm btn-block">
+          <svg class="ic"><use href="#i-alert"/></svg>
+          <span>รวมคนค้าง / จ่ายไม่ครบ</span>
+          <span id="crossDebtBadge" class="debt-pill tabular" hidden>0</span>
+        </button>
+      </div>
 
       <!-- Create new list -->
       <div class="sidebar-cta">
@@ -270,9 +280,25 @@
             </div>
             <div class="progress-legend">
               <span class="legend-item"><i class="dot dot-paid"></i>จ่ายครบ</span>
-              <span class="legend-item"><i class="dot dot-partial"></i>จ่ายบางส่วน / มัดจำ</span>
+              <span class="legend-item"><i class="dot dot-partial"></i>จ่ายไม่ครบ / มัดจำ</span>
               <span class="legend-item"><i class="dot dot-unpaid"></i>ยังไม่จ่าย</span>
               <span class="legend-pct tabular" id="progressPctLabel">0%</span>
+            </div>
+          </section>
+
+          <!-- Underpaid Alert & Quick Action Banner (visible when partialCount > 0) -->
+          <section id="underpaidBanner" class="underpaid-banner no-print" hidden aria-label="สรุปคนจ่ายไม่ครบ">
+            <div class="underpaid-banner-main">
+              <span class="underpaid-banner-icon" aria-hidden="true"><svg class="ic"><use href="#i-alert"/></svg></span>
+              <div class="underpaid-banner-text" id="underpaidBannerText"></div>
+            </div>
+            <div class="underpaid-banner-actions">
+              <button type="button" id="btnBannerFilterPartial" class="btn btn-sm btn-amber">ดูเฉพาะคนจ่ายไม่ครบ</button>
+              <button type="button" id="btnBannerCopyShort" class="btn btn-sm btn-line">
+                <svg class="ic"><use href="#i-copy"/></svg>
+                คัดลอกทวงยอดขาด
+              </button>
+              <button type="button" id="btnBannerOpenSummary" class="btn btn-sm btn-secondary">แก้ไขข้อความ</button>
             </div>
           </section>
 
@@ -310,7 +336,7 @@
             <div class="filter-chips" id="filterChips" role="tablist" aria-label="กรองตามสถานะ">
               <button type="button" class="chip active" data-filter="all">ทั้งหมด <span class="chip-cnt" id="cntAll">0</span></button>
               <button type="button" class="chip chip-unpaid" data-filter="unpaid">ยังไม่จ่าย <span class="chip-cnt" id="cntUnpaid">0</span></button>
-              <button type="button" class="chip chip-partial" data-filter="partial">จ่ายบางส่วน <span class="chip-cnt" id="cntPartial">0</span></button>
+              <button type="button" class="chip chip-partial" data-filter="partial">จ่ายไม่ครบ <span class="chip-cnt" id="cntPartial">0</span></button>
               <button type="button" class="chip chip-paid" data-filter="paid">จ่ายครบ <span class="chip-cnt" id="cntPaid">0</span></button>
               <button type="button" class="chip chip-slip" data-filter="slip">มีสลิป <span class="chip-cnt" id="cntSlip">0</span></button>
             </div>
@@ -670,6 +696,18 @@
             </div>
           </form>
 
+          <!-- Waive / forgive small shortfall box (shown when remaining > 0) -->
+          <div id="waiveBox" class="waive-box" hidden>
+            <div class="waive-box-info">
+              <strong>ปิดยอด / ยกเว้นส่วนต่าง (<span id="waiveBoxAmount" class="tabular"></span>)</strong>
+              <small>กรณีโอนขาดเล็กน้อยหรือลดให้ — ปิดสถานะเป็นครบโดยยังคงเก็บประวัติยอดรับจริงไว้</small>
+            </div>
+            <div class="waive-box-controls">
+              <input type="text" id="fWaiveReason" placeholder="เหตุผล (เช่น ปัดเศษ / ลดให้)" maxlength="80">
+              <button type="button" id="btnWaiveRemaining" class="btn btn-sm btn-waive">ปิดยอด (ยกเว้น)</button>
+            </div>
+          </div>
+
           <div class="section-subtitle">ประวัติการชำระเงิน</div>
           <div id="paymentHistoryList" class="payment-history-list"></div>
         </div>
@@ -814,6 +852,7 @@
       <div class="modal-body">
         <div class="preset-bar" id="summaryPresetBar">
           <button type="button" class="chip active" data-preset="standard">มาตรฐาน (อีโมจิ)</button>
+          <button type="button" class="chip" data-preset="partial_only">เฉพาะคนจ่ายไม่ครบ (ส่วนต่าง)</button>
           <button type="button" class="chip" data-preset="unpaid_only">เฉพาะคนค้างจ่าย (ทวงยอด)</button>
           <button type="button" class="chip" data-preset="formal">ทางการ (ไม่มีอีโมจิ)</button>
         </div>
@@ -1025,6 +1064,106 @@
       <div class="modal-foot">
         <button type="button" id="btnUpdCheck" class="btn btn-secondary">เช็คเวอร์ชัน</button>
         <button type="button" id="btnUpdApply" class="btn btn-primary" hidden>อัปเดตเลย</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 13. Quick Shortfall / Underpaid Modal -->
+  <div class="modal-backdrop" id="modalQuickShort" hidden role="dialog" aria-modal="true" aria-labelledby="modalQuickShortTitle">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modalQuickShortTitle">บันทึกยอดโอนไม่ครบ</h3>
+        <button type="button" class="icon-btn modal-close" data-close="modalQuickShort" aria-label="ปิด"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <form id="formQuickShort" class="modal-form">
+        <div class="modal-body">
+          <div id="qsSummaryStrip" class="member-summary-strip"></div>
+
+          <div class="field">
+            <label for="fQsAmount">ยอดที่โอนมาจริง (บาท) <span class="req">*</span></label>
+            <input type="number" id="fQsAmount" min="0.01" step="0.01" placeholder="ระบุจำนวนเงินที่ได้รับจริง" required inputmode="decimal">
+            <div id="qsQuickChips" class="quick-amt-chips"></div>
+          </div>
+
+          <div id="qsLiveDiff" class="qs-live-diff"></div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="fQsMethod">ช่องทางรับเงิน</label>
+              <select id="fQsMethod"></select>
+            </div>
+            <div class="field grow">
+              <label for="fQsNote">หมายเหตุ (ไม่บังคับ)</label>
+              <input type="text" id="fQsNote" placeholder="เช่น โอนขาด 50 บ., จ่ายมัดจำก่อน" maxlength="120">
+            </div>
+          </div>
+
+          <div id="qsWaiveRow" class="qs-waive-row" hidden>
+            <span>หรือถ้าไม่เก็บส่วนต่างที่เหลือแล้ว:</span>
+            <button type="button" id="btnQsWaive" class="link-btn">ปิดยอด / ยกเว้นส่วนต่างทั้งหมด</button>
+          </div>
+        </div>
+        <div class="modal-foot between">
+          <button type="button" class="btn btn-ghost" data-close="modalQuickShort">ยกเลิก</button>
+          <div class="modal-foot-right">
+            <button type="button" id="btnQsSaveRemind" class="btn btn-secondary btn-sm" title="บันทึกแล้วคัดลอกข้อความทวงยอดขาดทันที">
+              <svg class="ic"><use href="#i-bell"/></svg>
+              บันทึก + ทวงขาด
+            </button>
+            <button type="button" id="btnQsSaveQr" class="btn btn-promptpay btn-sm" title="บันทึกแล้วเปิด QR พร้อมเพย์ตามยอดขาด">
+              <svg class="ic"><use href="#i-qr"/></svg>
+              บันทึก + QR ขาด
+            </button>
+            <button type="submit" id="btnQsSave" class="btn btn-primary btn-sm">บันทึกยอด</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 14. Cross-List Outstanding & Underpaid Overview Modal -->
+  <div class="modal-backdrop" id="modalCrossDebt" hidden role="dialog" aria-modal="true" aria-labelledby="modalCrossDebtTitle">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 id="modalCrossDebtTitle">รวมคนค้าง / จ่ายไม่ครบข้ามทุกรายการ</h3>
+          <span class="hint">รวมยอดจากทุกรายการที่เปิดอยู่ (จับกลุ่มชื่อเดียวกันอัตโนมัติ)</span>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close="modalCrossDebt" aria-label="ปิด"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div id="cdKpiStrip" class="member-summary-strip"></div>
+
+        <div class="cd-toolbar">
+          <div class="filter-chips" id="cdFilterBar" role="tablist">
+            <button type="button" class="chip active" data-cd-filter="all">ค้างทั้งหมด <span class="chip-cnt" id="cdCntAll">0</span></button>
+            <button type="button" class="chip chip-partial" data-cd-filter="partial">เฉพาะจ่ายไม่ครบ <span class="chip-cnt" id="cdCntPartial">0</span></button>
+            <button type="button" class="chip" data-cd-filter="multi">ค้างหลายรายการ <span class="chip-cnt" id="cdCntMulti">0</span></button>
+          </div>
+          <div class="search-box cd-search">
+            <svg class="ic search-ic"><use href="#i-search"/></svg>
+            <input type="text" id="cdSearchInput" placeholder="ค้นหาชื่อคนค้าง..." autocomplete="off">
+          </div>
+        </div>
+
+        <div id="cdList" class="cd-list"></div>
+      </div>
+      <div class="modal-foot between">
+        <button type="button" id="btnCdExportCsv" class="btn btn-secondary btn-sm">
+          <svg class="ic"><use href="#i-file"/></svg>
+          ส่งออก CSV
+        </button>
+        <div class="modal-foot-right">
+          <button type="button" id="btnCdShareSummary" class="btn btn-secondary btn-sm android-only">
+            <svg class="ic"><use href="#i-share"/></svg>
+            แชร์
+          </button>
+          <button type="button" id="btnCdCopySummary" class="btn btn-line btn-sm">
+            <svg class="ic"><use href="#i-copy"/></svg>
+            คัดลอกสรุปส่ง LINE
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" data-close="modalCrossDebt">ปิด</button>
+        </div>
       </div>
     </div>
   </div>

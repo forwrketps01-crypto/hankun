@@ -170,7 +170,12 @@
     return CATEGORIES[CATEGORIES.length - 1];
   }
 
+  function isWaivePayment(p) {
+    return Boolean(p && (p.isWaive || p.method === 'waive'));
+  }
+
   function getMethodLabel(methodId) {
+    if (methodId === 'waive') return 'ยกเว้นส่วนต่าง';
     for (var i = 0; i < PAYMENT_METHODS.length; i++) {
       if (PAYMENT_METHODS[i].id === methodId) return PAYMENT_METHODS[i].label;
     }
@@ -183,61 +188,77 @@
     var due = Math.max(0, round2(member && member.amountDue));
     var payments = Array.isArray(member && member.payments) ? member.payments : [];
     var paid = 0;
+    var waived = 0;
+    var cashPaymentCount = 0;
     var lastPaidDate = '';
 
     for (var i = 0; i < payments.length; i++) {
       var amt = Math.max(0, round2(payments[i].amount));
-      paid = round2(paid + amt);
+      if (isWaivePayment(payments[i])) {
+        waived = round2(waived + amt);
+      } else {
+        paid = round2(paid + amt);
+        if (amt > 0) cashPaymentCount++;
+      }
       var dt = String(payments[i].date || '');
       if (dt && (!lastPaidDate || dt > lastPaidDate)) {
         lastPaidDate = dt;
       }
     }
 
-    var diff = round2(due - paid);
+    var settled = round2(paid + waived);
+    var diff = round2(due - settled);
     var remaining = diff > 0 ? diff : 0;
-    var overpaid = diff < 0 ? Math.abs(diff) : 0;
+    var overpaid = paid > due ? round2(paid - due) : 0;
 
     var status = 'unpaid';
     if (due === 0) {
       if (paid > 0) status = 'overpaid';
+      else if (waived > 0) status = 'waived';
       else if (member && member.markedPaid) status = 'paid';
       else status = 'unpaid';
     } else if (overpaid > 0) {
       status = 'overpaid';
+      remaining = 0;
+    } else if (remaining === 0 && waived > 0) {
+      status = 'waived';
     } else if (remaining === 0 && paid > 0) {
       status = 'paid';
-    } else if (paid > 0 && remaining > 0) {
+    } else if (settled > 0 && remaining > 0) {
       status = 'partial';
     } else {
       status = 'unpaid';
     }
 
-    var pct = due > 0 ? Math.min(100, Math.round((paid / due) * 100)) : (status === 'paid' ? 100 : 0);
+    var pct = due > 0 ? Math.min(100, Math.round((settled / due) * 100)) : (isPaidStatus(status) ? 100 : 0);
     var slipIds = Array.isArray(member && member.slipIds) ? member.slipIds : [];
 
     return {
       due: due,
       paid: paid,
+      waived: waived,
+      settled: settled,
       remaining: remaining,
       overpaid: overpaid,
       status: status,
       pct: pct,
       lastPaidDate: lastPaidDate || (member && member.markedPaidAt) || '',
       paymentCount: payments.length,
+      cashPaymentCount: cashPaymentCount,
       slipCount: slipIds.length
     };
   }
 
   function isPaidStatus(status) {
-    return status === 'paid' || status === 'overpaid';
+    return status === 'paid' || status === 'overpaid' || status === 'waived';
   }
 
   function statusLabel(status) {
     switch (status) {
       case 'paid': return 'จ่ายครบแล้ว';
+      case 'waived': return 'ปิดยอด (ยกเว้น)';
       case 'overpaid': return 'จ่ายเกิน';
-      case 'partial': return 'จ่ายบางส่วน';
+      case 'partial': return 'จ่ายไม่ครบ';
       default: return 'ยังไม่จ่าย';
     }
   }
@@ -245,6 +266,7 @@
   function computeListStats(list, refIso) {
     var members = Array.isArray(list && list.members) ? list.members : [];
     var paidCount = 0;
+    var waivedCount = 0;
     var overpaidCount = 0;
     var partialCount = 0;
     var unpaidCount = 0;
@@ -252,17 +274,22 @@
     var totalSlips = 0;
     var totalDue = 0;
     var totalPaid = 0;
+    var totalWaived = 0;
     var totalPaidCapped = 0;
     var totalRemaining = 0;
     var totalOverpaid = 0;
     var paidFullAmount = 0;
     var paidPartialAmount = 0;
+    var partialDueTotal = 0;
+    var partialPaidTotal = 0;
+    var partialShortfallTotal = 0;
 
     for (var i = 0; i < members.length; i++) {
       var t = computeMemberTotals(members[i]);
       totalDue = round2(totalDue + t.due);
       totalPaid = round2(totalPaid + t.paid);
-      totalPaidCapped = round2(totalPaidCapped + Math.min(t.paid, t.due));
+      totalWaived = round2(totalWaived + t.waived);
+      totalPaidCapped = round2(totalPaidCapped + Math.min(t.settled, t.due));
       totalRemaining = round2(totalRemaining + t.remaining);
       totalOverpaid = round2(totalOverpaid + t.overpaid);
       totalSlips += t.slipCount;
@@ -271,13 +298,20 @@
       if (t.status === 'paid') {
         paidCount++;
         paidFullAmount = round2(paidFullAmount + t.due);
+      } else if (t.status === 'waived') {
+        paidCount++;
+        waivedCount++;
+        paidFullAmount = round2(paidFullAmount + t.due);
       } else if (t.status === 'overpaid') {
         paidCount++;
         overpaidCount++;
         paidFullAmount = round2(paidFullAmount + t.due);
       } else if (t.status === 'partial') {
         partialCount++;
-        paidPartialAmount = round2(paidPartialAmount + t.paid);
+        paidPartialAmount = round2(paidPartialAmount + Math.min(t.settled, t.due));
+        partialDueTotal = round2(partialDueTotal + t.due);
+        partialPaidTotal = round2(partialPaidTotal + t.paid);
+        partialShortfallTotal = round2(partialShortfallTotal + t.remaining);
       } else {
         unpaidCount++;
       }
@@ -297,6 +331,7 @@
     return {
       memberCount: members.length,
       paidCount: paidCount,
+      waivedCount: waivedCount,
       overpaidCount: overpaidCount,
       partialCount: partialCount,
       unpaidCount: unpaidCount,
@@ -305,9 +340,13 @@
       totalSlips: totalSlips,
       totalDue: totalDue,
       totalPaid: totalPaid,
+      totalWaived: totalWaived,
       totalPaidCapped: totalPaidCapped,
       totalRemaining: totalRemaining,
       totalOverpaid: totalOverpaid,
+      partialDueTotal: partialDueTotal,
+      partialPaidTotal: partialPaidTotal,
+      partialShortfallTotal: partialShortfallTotal,
       pctPaid: pctPaid,
       pctFullBar: round2(pctFullBar),
       pctPartialBar: round2(pctPartialBar),
@@ -468,7 +507,7 @@
 
   function buildLineSummary(list, opts, settings) {
     opts = opts || {};
-    var preset = opts.preset || 'standard'; // standard | formal | unpaid_only
+    var preset = opts.preset || 'standard'; // standard | formal | unpaid_only | partial_only
     var showAmount = opts.showAmount !== false;
     var showDate = Boolean(opts.showDate);
     var showNote = Boolean(opts.showNote);
@@ -485,14 +524,17 @@
     (list.members || []).forEach(function (m) {
       var t = computeMemberTotals(m);
       var entry = { member: m, t: t };
-      if (t.status === 'paid' || t.status === 'overpaid') paidList.push(entry);
+      if (isPaidStatus(t.status)) paidList.push(entry);
       else if (t.status === 'partial') partialList.push(entry);
       else unpaidList.push(entry);
     });
 
     var lines = [];
-    var headerIcon = useEmoji ? '📋 ' : '';
-    lines.push(headerIcon + 'สรุปรายการ: ' + (list.title || 'ไม่มีชื่อรายการ'));
+    if (preset === 'partial_only') {
+      lines.push('⚠️ แจ้งยอดโอนไม่ครบ: ' + (list.title || 'ไม่มีชื่อรายการ'));
+    } else {
+      lines.push((useEmoji ? '📋 ' : '') + 'สรุปรายการ: ' + (list.title || 'ไม่มีชื่อรายการ'));
+    }
 
     if (showDueDate && list.dueDate) {
       var duePrefix = useEmoji ? '📅 ' : '';
@@ -500,13 +542,24 @@
     }
 
     if (showTotals) {
-      var statPrefix = useEmoji ? '💰 ' : '';
-      lines.push(
-        statPrefix + 'เก็บแล้ว ' + formatMoneyPlain(stats.totalPaid) + ' / ' + formatMoneyPlain(stats.totalDue) + ' บาท' +
-        ' (' + stats.paidCount + '/' + stats.memberCount + ' คน • ' + stats.pctPaid + '%)'
-      );
-      if (stats.totalRemaining > 0) {
-        lines.push((useEmoji ? '⏳ ' : '') + 'ยอดค้างรวม: ' + formatMoneyPlain(stats.totalRemaining) + ' บาท');
+      if (preset === 'partial_only') {
+        lines.push(
+          '🟡 จ่ายไม่ครบ ' + stats.partialCount + ' คน • โอนมาแล้ว ' +
+          formatMoneyPlain(stats.partialPaidTotal) + ' / ' + formatMoneyPlain(stats.partialDueTotal) +
+          ' บาท (ขาดอีก ' + formatMoneyPlain(stats.partialShortfallTotal) + ' บาท)'
+        );
+      } else {
+        var statPrefix = useEmoji ? '💰 ' : '';
+        lines.push(
+          statPrefix + 'เก็บแล้ว ' + formatMoneyPlain(stats.totalPaid) + ' / ' + formatMoneyPlain(stats.totalDue) + ' บาท' +
+          ' (' + stats.paidCount + '/' + stats.memberCount + ' คน • ' + stats.pctPaid + '%)'
+        );
+        if (stats.totalWaived > 0) {
+          lines.push((useEmoji ? '🏷️ ' : '') + 'ยกเว้นส่วนต่างรวม: ' + formatMoneyPlain(stats.totalWaived) + ' บาท');
+        }
+        if (stats.totalRemaining > 0) {
+          lines.push((useEmoji ? '⏳ ' : '') + 'ยอดค้างรวม: ' + formatMoneyPlain(stats.totalRemaining) + ' บาท');
+        }
       }
     }
 
@@ -519,8 +572,9 @@
         if (mode === 'paid') {
           txt += ' — ' + formatMoneyPlain(t.paid) + ' บ.';
           if (t.overpaid > 0) txt += ' (เกิน ' + formatMoneyPlain(t.overpaid) + ' บ.)';
+          else if (t.waived > 0) txt += ' (ปิดยอด ยกเว้น ' + formatMoneyPlain(t.waived) + ' บ.)';
         } else if (mode === 'partial') {
-          txt += ' — จ่ายแล้ว ' + formatMoneyPlain(t.paid) + ' / ' + formatMoneyPlain(t.due) + ' บ. (ค้าง ' + formatMoneyPlain(t.remaining) + ' บ.)';
+          txt += ' — โอนแล้ว ' + formatMoneyPlain(t.paid) + ' / ' + formatMoneyPlain(t.due) + ' บ. (ขาดอีก ' + formatMoneyPlain(t.remaining) + ' บ.)';
         } else {
           txt += ' — ' + formatMoneyPlain(t.remaining) + ' บ.';
         }
@@ -534,34 +588,50 @@
       return txt;
     }
 
-    if (preset !== 'unpaid_only' && paidList.length > 0) {
-      lines.push('');
-      lines.push((useEmoji ? '✅ ' : '[ชำระครบแล้ว] ') + (useEmoji ? 'จ่ายครบแล้ว (' : '(') + paidList.length + ' คน)');
-      paidList.forEach(function (e, idx) { lines.push(fmtPersonLine(idx, e, 'paid')); });
-    }
+    if (preset === 'partial_only') {
+      if (partialList.length > 0) {
+        lines.push('');
+        lines.push('🟡 รายชื่อคนจ่ายไม่ครบ (' + partialList.length + ' คน)');
+        partialList.forEach(function (e, idx) { lines.push(fmtPersonLine(idx, e, 'partial')); });
+      } else {
+        lines.push('');
+        lines.push('✅ ไม่มีคนจ่ายไม่ครบในรายการนี้ครับ');
+      }
+    } else {
+      if (preset !== 'unpaid_only' && paidList.length > 0) {
+        lines.push('');
+        lines.push((useEmoji ? '✅ ' : '[ชำระครบแล้ว] ') + (useEmoji ? 'จ่ายครบแล้ว (' : '(') + paidList.length + ' คน)');
+        paidList.forEach(function (e, idx) { lines.push(fmtPersonLine(idx, e, 'paid')); });
+      }
 
-    if (partialList.length > 0) {
-      lines.push('');
-      lines.push((useEmoji ? '🟡 ' : '[ชำระบางส่วน] ') + (useEmoji ? 'จ่ายบางส่วน / มัดจำ (' : '(') + partialList.length + ' คน)');
-      partialList.forEach(function (e, idx) { lines.push(fmtPersonLine(idx, e, 'partial')); });
-    }
+      if (partialList.length > 0) {
+        lines.push('');
+        lines.push((useEmoji ? '🟡 ' : '[จ่ายไม่ครบ] ') + (useEmoji ? 'จ่ายไม่ครบ / มัดจำ (' : '(') + partialList.length + ' คน)');
+        partialList.forEach(function (e, idx) { lines.push(fmtPersonLine(idx, e, 'partial')); });
+      }
 
-    if (unpaidList.length > 0) {
-      lines.push('');
-      lines.push((useEmoji ? '⬜ ' : '[ค้างชำระ] ') + (useEmoji ? 'ยังไม่จ่าย (' : '(') + unpaidList.length + ' คน)');
-      unpaidList.forEach(function (e, idx) { lines.push(fmtPersonLine(idx, e, 'unpaid')); });
-    }
+      if (unpaidList.length > 0) {
+        lines.push('');
+        lines.push((useEmoji ? '⬜ ' : '[ค้างชำระ] ') + (useEmoji ? 'ยังไม่จ่าย (' : '(') + unpaidList.length + ' คน)');
+        unpaidList.forEach(function (e, idx) { lines.push(fmtPersonLine(idx, e, 'unpaid')); });
+      }
 
-    if (stats.isComplete) {
-      lines.push('');
-      lines.push(useEmoji ? '🎉 เก็บเงินครบทุกคนเรียบร้อยแล้ว ขอบคุณครับ!' : 'เก็บเงินครบทุกท่านเรียบร้อยแล้ว ขอบคุณครับ');
+      if (stats.isComplete) {
+        lines.push('');
+        lines.push(useEmoji ? '🎉 เก็บเงินครบทุกคนเรียบร้อยแล้ว ขอบคุณครับ!' : 'เก็บเงินครบทุกท่านเรียบร้อยแล้ว ขอบคุณครับ');
+      }
     }
 
     var pp = resolvePromptPay(list, settings);
-    if (showPromptPay && pp.id && !stats.isComplete) {
+    var shouldShowPp = preset === 'partial_only' ? partialList.length > 0 : !stats.isComplete;
+    if (showPromptPay && pp.id && shouldShowPp) {
       lines.push('');
       lines.push((useEmoji ? '🏦 ' : '') + 'พร้อมเพย์: ' + formatPromptPayDisplay(pp.id) + (pp.name ? ' (' + pp.name + ')' : ''));
-      lines.push(useEmoji ? '📩 โอนแล้วส่งสลิปในแชตนี้ได้เลยนะครับ' : 'หากโอนแล้วรบกวนส่งหลักฐานการโอนด้วยครับ');
+      lines.push(
+        preset === 'partial_only'
+          ? '📩 รบกวนโอนเพิ่มส่วนต่างแล้วส่งสลิปในแชตนี้ได้เลยนะครับ'
+          : (useEmoji ? '📩 โอนแล้วส่งสลิปในแชตนี้ได้เลยนะครับ' : 'หากโอนแล้วรบกวนส่งหลักฐานการโอนด้วยครับ')
+      );
     }
 
     return lines.join('\n');
@@ -570,13 +640,16 @@
   function buildSingleReminder(list, member, settings) {
     var t = computeMemberTotals(member);
     var pp = resolvePromptPay(list, settings);
+    if (t.status === 'waived') {
+      return 'ขอบคุณคุณ ' + member.name + ' สำหรับรายการ "' + list.title + '" ปิดยอดเรียบร้อยแล้ว (รับโอน ' + formatMoneyPlain(t.paid) + ' บาท, ยกเว้นส่วนต่าง ' + formatMoneyPlain(t.waived) + ' บาท) ✅';
+    }
     if (isPaidStatus(t.status)) {
       return 'ขอบคุณคุณ ' + member.name + ' สำหรับรายการ "' + list.title + '" ได้รับยอด ' + formatMoneyPlain(t.paid) + ' บาทเรียบร้อยแล้วครับ ✅';
     }
     var lines = [];
     if (t.status === 'partial') {
-      lines.push('สวัสดีครับคุณ ' + member.name + ' 🙏 แจ้งยอดคงเหลือรายการ "' + list.title + '"');
-      lines.push('จ่ายแล้ว ' + formatMoneyPlain(t.paid) + ' บาท • ค้างชำระ ' + formatMoneyPlain(t.remaining) + ' บาท');
+      lines.push('สวัสดีครับคุณ ' + member.name + ' 🙏 แจ้งยอดโอนเพิ่มรายการ "' + list.title + '"');
+      lines.push('ยอดเต็ม ' + formatMoneyPlain(t.due) + ' บาท • โอนมาแล้ว ' + formatMoneyPlain(t.paid) + ' บาท • ยังขาดอีก ' + formatMoneyPlain(t.remaining) + ' บาท');
     } else {
       lines.push('สวัสดีครับคุณ ' + member.name + ' 🙏 ขอแจ้งยอดรายการ "' + list.title + '" จำนวน ' + formatMoneyPlain(t.remaining) + ' บาทครับ');
     }
@@ -588,6 +661,212 @@
     }
     lines.push('โอนแล้วส่งสลิปให้หน่อยนะครับ ขอบคุณครับ');
     return lines.join('\n');
+  }
+
+  // ---- Cross-list outstanding & underpaid aggregation ----
+
+  function normalizePersonKey(name) {
+    return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function aggregateCrossListDebts(lists, refIso) {
+    var map = {};
+    var order = [];
+    var totalEntries = 0;
+    var totalRemaining = 0;
+    var partialShortfallTotal = 0;
+    var unpaidOnlyTotal = 0;
+
+    (lists || []).forEach(function (list) {
+      if (!list || list.archived) return;
+      var lStats = computeListStats(list, refIso);
+      (list.members || []).forEach(function (m) {
+        var t = computeMemberTotals(m);
+        if (t.remaining <= 0) return;
+
+        var key = normalizePersonKey(m.name);
+        if (!key) return;
+        if (!map[key]) {
+          map[key] = {
+            key: key,
+            displayName: String(m.name || '').trim(),
+            contact: m.contact || '',
+            totalDue: 0,
+            totalPaid: 0,
+            totalRemaining: 0,
+            partialRemaining: 0,
+            unpaidRemaining: 0,
+            listCount: 0,
+            partialCount: 0,
+            unpaidCount: 0,
+            hasPartial: false,
+            items: []
+          };
+          order.push(map[key]);
+        }
+
+        var d = map[key];
+        if (!d.contact && m.contact) d.contact = m.contact;
+        d.totalDue = round2(d.totalDue + t.due);
+        d.totalPaid = round2(d.totalPaid + t.paid);
+        d.totalRemaining = round2(d.totalRemaining + t.remaining);
+        d.listCount++;
+
+        if (t.status === 'partial') {
+          d.partialCount++;
+          d.hasPartial = true;
+          d.partialRemaining = round2(d.partialRemaining + t.remaining);
+          partialShortfallTotal = round2(partialShortfallTotal + t.remaining);
+        } else {
+          d.unpaidCount++;
+          d.unpaidRemaining = round2(d.unpaidRemaining + t.remaining);
+          unpaidOnlyTotal = round2(unpaidOnlyTotal + t.remaining);
+        }
+
+        d.items.push({
+          listId: list.id,
+          listTitle: list.title,
+          dueDate: list.dueDate || '',
+          isOverdue: lStats.isOverdue,
+          memberId: m.id,
+          memberName: m.name,
+          due: t.due,
+          paid: t.paid,
+          remaining: t.remaining,
+          status: t.status
+        });
+
+        totalEntries++;
+        totalRemaining = round2(totalRemaining + t.remaining);
+      });
+    });
+
+    order.sort(function (a, b) {
+      if (b.totalRemaining !== a.totalRemaining) return b.totalRemaining - a.totalRemaining;
+      if (b.listCount !== a.listCount) return b.listCount - a.listCount;
+      return a.displayName.localeCompare(b.displayName, 'th');
+    });
+
+    var partialDebtorsCount = 0;
+    var multiListCount = 0;
+    for (var i = 0; i < order.length; i++) {
+      if (order[i].hasPartial) partialDebtorsCount++;
+      if (order[i].listCount >= 2) multiListCount++;
+    }
+
+    return {
+      debtors: order,
+      totalDebtors: order.length,
+      totalEntries: totalEntries,
+      totalRemaining: totalRemaining,
+      partialDebtorsCount: partialDebtorsCount,
+      partialShortfallTotal: partialShortfallTotal,
+      unpaidOnlyTotal: unpaidOnlyTotal,
+      multiListCount: multiListCount
+    };
+  }
+
+  function buildCrossPersonReminder(debtor, settings, fallbackPp) {
+    var pp = (settings && settings.defaultPromptPayId)
+      ? { id: settings.defaultPromptPayId, name: settings.defaultPromptPayName || '' }
+      : (fallbackPp || { id: '', name: '' });
+
+    var lines = [];
+    lines.push('สวัสดีครับคุณ ' + debtor.displayName + ' 🙏 สรุปยอดค้างชำระรวม ' + debtor.listCount + ' รายการ');
+    lines.push('');
+    debtor.items.forEach(function (it, idx) {
+      if (it.status === 'partial') {
+        lines.push((idx + 1) + '. ' + it.listTitle + ' — โอนแล้ว ' + formatMoneyPlain(it.paid) + ' / ' + formatMoneyPlain(it.due) + ' บ. (ขาด ' + formatMoneyPlain(it.remaining) + ' บ.)');
+      } else {
+        lines.push((idx + 1) + '. ' + it.listTitle + ' — ค้าง ' + formatMoneyPlain(it.remaining) + ' บ.');
+      }
+    });
+    lines.push('');
+    lines.push('💰 ยอดรวมที่ต้องโอนทั้งหมด: ' + formatMoneyPlain(debtor.totalRemaining) + ' บาท');
+    if (pp.id) {
+      lines.push('🏦 พร้อมเพย์: ' + formatPromptPayDisplay(pp.id) + (pp.name ? ' (' + pp.name + ')' : ''));
+    }
+    lines.push('โอนรวมยอดเดียวแล้วส่งสลิปได้เลยนะครับ ขอบคุณครับ');
+    return lines.join('\n');
+  }
+
+  function buildCrossAllSummary(agg, settings, filterMode, fallbackPp) {
+    var list = (agg.debtors || []).filter(function (d) {
+      if (filterMode === 'partial') return d.hasPartial;
+      if (filterMode === 'multi') return d.listCount >= 2;
+      return true;
+    });
+    var title = filterMode === 'partial'
+      ? '⚠️ สรุปคนจ่ายไม่ครบข้ามทุกรายการ'
+      : (filterMode === 'multi' ? '📋 สรุปคนค้างหลายรายการ' : '📋 สรุปยอดค้างรวมทุกรายการ');
+
+    var sumRem = 0;
+    list.forEach(function (d) {
+      sumRem = round2(sumRem + (filterMode === 'partial' ? d.partialRemaining : d.totalRemaining));
+    });
+
+    var lines = [title];
+    lines.push('💰 รวม ' + list.length + ' คน • ยอดขาดรวม ' + formatMoneyPlain(sumRem) + ' บาท');
+    if (list.length === 0) {
+      lines.push('');
+      lines.push('✅ ไม่มียอดค้างในหมวดนี้ครับ');
+    } else {
+      lines.push('');
+      list.forEach(function (d, idx) {
+        var relevantItems = filterMode === 'partial'
+          ? d.items.filter(function (it) { return it.status === 'partial'; })
+          : d.items;
+        var amt = filterMode === 'partial' ? d.partialRemaining : d.totalRemaining;
+        lines.push((idx + 1) + '. ' + d.displayName + ' — ขาดรวม ' + formatMoneyPlain(amt) + ' บ. (' + relevantItems.length + ' รายการ)');
+        relevantItems.forEach(function (it) {
+          if (it.status === 'partial') {
+            lines.push('   • ' + it.listTitle + ': โอนแล้ว ' + formatMoneyPlain(it.paid) + '/' + formatMoneyPlain(it.due) + ' บ. (ขาด ' + formatMoneyPlain(it.remaining) + ' บ.)');
+          } else {
+            lines.push('   • ' + it.listTitle + ': ค้าง ' + formatMoneyPlain(it.remaining) + ' บ.');
+          }
+        });
+      });
+    }
+
+    var pp = (settings && settings.defaultPromptPayId)
+      ? { id: settings.defaultPromptPayId, name: settings.defaultPromptPayName || '' }
+      : (fallbackPp || { id: '', name: '' });
+    if (pp.id && list.length > 0) {
+      lines.push('');
+      lines.push('🏦 พร้อมเพย์: ' + formatPromptPayDisplay(pp.id) + (pp.name ? ' (' + pp.name + ')' : ''));
+      lines.push('📩 โอนแล้วส่งสลิปในแชตนี้ได้เลยนะครับ');
+    }
+    return lines.join('\n');
+  }
+
+  function buildCrossDebtCsv(agg) {
+    var header = [
+      'ลำดับ', 'ชื่อ', 'ช่องทางติดต่อ', 'จำนวนรายการที่ค้าง',
+      'ยอดต้องจ่ายรวม (บาท)', 'จ่ายแล้วรวม (บาท)', 'ยอดขาดรวม (บาท)', 'รายละเอียดรายการที่ค้าง'
+    ];
+    var rows = [header.map(csvCell).join(',')];
+    (agg.debtors || []).forEach(function (d, idx) {
+      var detail = d.items.map(function (it) {
+        return it.listTitle + (it.status === 'partial'
+          ? ' (โอนแล้ว ' + formatMoneyPlain(it.paid) + '/' + formatMoneyPlain(it.due) + ' ขาด ' + formatMoneyPlain(it.remaining) + ')'
+          : ' (ค้าง ' + formatMoneyPlain(it.remaining) + ')');
+      }).join(' | ');
+      rows.push([
+        idx + 1,
+        d.displayName,
+        d.contact || '',
+        d.listCount,
+        d.totalDue.toFixed(2),
+        d.totalPaid.toFixed(2),
+        d.totalRemaining.toFixed(2),
+        detail
+      ].map(csvCell).join(','));
+    });
+    rows.push([
+      '', 'รวมทั้งหมด (' + agg.totalDebtors + ' คน)', '', agg.totalEntries,
+      '', '', agg.totalRemaining.toFixed(2), ''
+    ].map(csvCell).join(','));
+    return '\uFEFF' + rows.join('\r\n');
   }
 
   // ---- CSV export (UTF-8 BOM for Thai Excel compatibility) ----
@@ -607,7 +886,7 @@
   function buildListCsv(list) {
     var header = [
       'ลำดับ', 'ชื่อ', 'ช่องทางติดต่อ', 'ยอดที่ต้องจ่าย (บาท)',
-      'จ่ายแล้ว (บาท)', 'ค้างจ่าย (บาท)', 'จ่ายเกิน (บาท)',
+      'จ่ายแล้ว (บาท)', 'ยกเว้นส่วนต่าง (บาท)', 'ค้างจ่าย (บาท)', 'จ่ายเกิน (บาท)',
       'สถานะ', 'วันที่จ่ายล่าสุด', 'จำนวนครั้งที่จ่าย', 'จำนวนสลิป', 'หมายเหตุ'
     ];
     var rows = [header.map(csvCell).join(',')];
@@ -620,6 +899,7 @@
         m.contact || '',
         t.due.toFixed(2),
         t.paid.toFixed(2),
+        t.waived.toFixed(2),
         t.remaining.toFixed(2),
         t.overpaid.toFixed(2),
         statusLabel(t.status),
@@ -633,7 +913,7 @@
     var s = computeListStats(list);
     rows.push([
       '', 'รวมทั้งหมด (' + s.memberCount + ' คน)', '',
-      s.totalDue.toFixed(2), s.totalPaid.toFixed(2),
+      s.totalDue.toFixed(2), s.totalPaid.toFixed(2), s.totalWaived.toFixed(2),
       s.totalRemaining.toFixed(2), s.totalOverpaid.toFixed(2),
       'ครบ ' + s.paidCount + '/' + s.memberCount + ' คน (' + s.pctPaid + '%)',
       '', '', s.totalSlips, ''
@@ -645,8 +925,8 @@
   function buildAllListsCsv(lists) {
     var header = [
       'ลำดับ', 'ชื่อรายการ', 'หมวดหมู่', 'กำหนดชำระ',
-      'จำนวนคน', 'จ่ายครบแล้ว', 'จ่ายบางส่วน', 'ยังไม่จ่าย',
-      'ยอดรวม (บาท)', 'เก็บได้แล้ว (บาท)', 'ค้างชำระ (บาท)', 'ความคืบหน้า (%)', 'สถานะรายการ'
+      'จำนวนคน', 'จ่ายครบแล้ว', 'จ่ายไม่ครบ', 'ยังไม่จ่าย',
+      'ยอดรวม (บาท)', 'เก็บได้แล้ว (บาท)', 'ยกเว้นส่วนต่าง (บาท)', 'ค้างชำระ (บาท)', 'ความคืบหน้า (%)', 'สถานะรายการ'
     ];
     var rows = [header.map(csvCell).join(',')];
     (lists || []).forEach(function (list, idx) {
@@ -662,6 +942,7 @@
         s.unpaidCount,
         s.totalDue.toFixed(2),
         s.totalPaid.toFixed(2),
+        s.totalWaived.toFixed(2),
         s.totalRemaining.toFixed(2),
         s.pctPaid,
         list.archived ? 'เก็บถาวร' : (s.isComplete ? 'เก็บครบแล้ว' : (s.isOverdue ? 'เลยกำหนด' : 'กำลังเก็บเงิน'))
@@ -715,7 +996,8 @@
             amount: round2(p.amount),
             date: p.date || '',
             method: p.method || 'promptpay',
-            note: p.note || ''
+            note: p.note || '',
+            isWaive: isWaivePayment(p)
           };
         }),
         slipIds: [],
@@ -763,12 +1045,14 @@
   function sanitizeMember(m) {
     if (!m || typeof m !== 'object') return null;
     var payments = Array.isArray(m.payments) ? m.payments.map(function (p) {
+      var waive = isWaivePayment(p);
       return {
         id: String((p && p.id) || uid('pay')),
         amount: Math.max(0, round2(p && p.amount)),
         date: String((p && p.date) || ''),
-        method: String((p && p.method) || 'promptpay'),
-        note: String((p && p.note) || '')
+        method: waive ? 'waive' : String((p && p.method) || 'promptpay'),
+        note: String((p && p.note) || ''),
+        isWaive: waive
       };
     }).filter(function (p) { return p.amount > 0; }) : [];
 
@@ -1230,6 +1514,7 @@
     daysUntil: daysUntil,
     escapeHtml: escapeHtml,
     getCategoryInfo: getCategoryInfo,
+    isWaivePayment: isWaivePayment,
     getMethodLabel: getMethodLabel,
     computeMemberTotals: computeMemberTotals,
     isPaidStatus: isPaidStatus,
@@ -1240,6 +1525,10 @@
     resolvePromptPay: resolvePromptPay,
     buildLineSummary: buildLineSummary,
     buildSingleReminder: buildSingleReminder,
+    aggregateCrossListDebts: aggregateCrossListDebts,
+    buildCrossPersonReminder: buildCrossPersonReminder,
+    buildCrossAllSummary: buildCrossAllSummary,
+    buildCrossDebtCsv: buildCrossDebtCsv,
     buildListCsv: buildListCsv,
     buildAllListsCsv: buildAllListsCsv,
     cloneListData: cloneListData,

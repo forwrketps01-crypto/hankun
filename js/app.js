@@ -22,7 +22,10 @@
     selectedIds: new Set(),
     activeMemberId: null,
     activeMemberTab: 'pay',
+    quickShortMemberId: null,
     quickSlipMemberId: null,
+    crossDebtFilter: 'all',
+    crossDebtSearch: '',
     qrContext: { memberId: null, personName: '', listTitle: '' },
     lightbox: { memberId: null, slips: [], index: 0 },
     slipCache: new Map(), // slipId -> dataUrl
@@ -309,10 +312,11 @@
       return '<option value="' + c.id + '">' + Store.escapeHtml(c.label) + '</option>';
     }).join('');
 
-    var methodSel = $('fPayMethod');
-    methodSel.innerHTML = Store.PAYMENT_METHODS.map(function (m) {
+    var methodHtml = Store.PAYMENT_METHODS.map(function (m) {
       return '<option value="' + m.id + '">' + Store.escapeHtml(m.label) + '</option>';
     }).join('');
+    $('fPayMethod').innerHTML = methodHtml;
+    $('fQsMethod').innerHTML = methodHtml;
   }
 
   // ---- Rendering: Sidebar ----
@@ -332,13 +336,20 @@
       pendingPeopleAll += s.pendingCount;
     });
 
+    var aggAll = Store.aggregateCrossListDebts(state.lists);
+    var cdBadge = $('crossDebtBadge');
+    if (cdBadge) {
+      cdBadge.textContent = aggAll.totalDebtors;
+      cdBadge.hidden = aggAll.totalDebtors === 0;
+    }
+
     $('globalSummary').innerHTML =
       '<div class="gs-item">' +
         '<span class="gs-label">รายการที่เปิดอยู่</span>' +
         '<span class="gs-val">' + activeLists.length + ' รายการ</span>' +
       '</div>' +
       '<div class="gs-item">' +
-        '<span class="gs-label">ค้างรวม (' + pendingPeopleAll + ' คน)</span>' +
+        '<span class="gs-label">ค้างรวม (' + aggAll.totalDebtors + ' คน)</span>' +
         '<span class="gs-val ' + (totalRemAll > 0 ? 'warn' : 'ok') + '">' +
           (totalRemAll > 0 ? Store.formatMoney(totalRemAll) : 'ครบหมด!') +
         '</span>' +
@@ -436,7 +447,7 @@
     });
 
     var sort = ui.memberSort;
-    var rank = { unpaid: 0, partial: 1, paid: 2, overpaid: 3 };
+    var rank = { partial: 0, unpaid: 1, waived: 2, paid: 3, overpaid: 4 };
     items.sort(function (a, b) {
       if (sort === 'status') {
         if (rank[a.t.status] !== rank[b.t.status]) return rank[a.t.status] - rank[b.t.status];
@@ -550,17 +561,19 @@
 
     $('kpiPaid').textContent = Store.formatMoney(stats.totalPaid);
     $('kpiPaidSub').textContent = stats.pctPaid + '% ของเป้าหมาย' +
+      (stats.totalWaived > 0 ? ' • ยกเว้น ' + Store.formatMoney(stats.totalWaived) : '') +
       (stats.totalOverpaid > 0 ? ' (เกิน ' + Store.formatMoney(stats.totalOverpaid) + ')' : '');
 
     var remEl = $('kpiRemaining');
     remEl.textContent = Store.formatMoney(stats.totalRemaining);
     remEl.classList.toggle('has-due', stats.totalRemaining > 0);
     $('kpiRemainingSub').textContent = stats.pendingCount > 0
-      ? 'ยังค้างอยู่ ' + stats.pendingCount + ' คน'
+      ? 'ยังค้าง ' + stats.pendingCount + ' คน' +
+        (stats.partialCount > 0 ? ' (จ่ายไม่ครบ ' + stats.partialCount + ')' : '')
       : 'ไม่มียอดค้างชำระ';
 
     $('kpiCount').textContent = stats.paidCount + ' / ' + stats.memberCount + ' คน';
-    $('kpiCountSub').textContent = 'จ่ายบางส่วน ' + stats.partialCount + ' • ยังไม่จ่าย ' + stats.unpaidCount;
+    $('kpiCountSub').textContent = 'จ่ายไม่ครบ ' + stats.partialCount + ' • ยังไม่จ่าย ' + stats.unpaidCount;
 
     $('kpiTotal').textContent = Store.formatMoney(stats.totalDue);
     $('kpiTotalSub').textContent = 'สลิปแนบแล้ว ' + stats.totalSlips + ' รูป';
@@ -569,6 +582,19 @@
     $('progressPartialBar').style.width = stats.pctPartialBar + '%';
     $('progressTrack').setAttribute('aria-valuenow', String(stats.pctPaid));
     $('progressPctLabel').textContent = stats.pctPaid + '%';
+
+    // Underpaid alert banner
+    var upBanner = $('underpaidBanner');
+    if (stats.partialCount > 0) {
+      upBanner.hidden = false;
+      $('underpaidBannerText').innerHTML =
+        'มีคน<strong>จ่ายไม่ครบ ' + stats.partialCount + ' คน</strong> — ' +
+        'โอนมาแล้ว <span class="tabular">' + Store.formatMoney(stats.partialPaidTotal) + '</span> / ' +
+        '<span class="tabular">' + Store.formatMoney(stats.partialDueTotal) + '</span> ' +
+        '• ยอดขาดรวม <span class="short-amt tabular">' + Store.formatMoney(stats.partialShortfallTotal) + '</span>';
+    } else {
+      upBanner.hidden = true;
+    }
 
     $('quickAmount').placeholder = list.defaultAmount > 0
       ? Store.formatMoneyPlain(list.defaultAmount) + ' ฿'
@@ -655,6 +681,10 @@
       var paidStack = '';
       if (t.status === 'paid') {
         paidStack = '<span class="paid-main is-paid">' + Store.formatMoney(t.paid) + '</span>';
+      } else if (t.status === 'waived') {
+        paidStack =
+          '<span class="paid-main is-paid">' + Store.formatMoney(t.paid) + '</span>' +
+          '<span class="paid-sub waived">ยกเว้น ' + Store.formatMoney(t.waived) + '</span>';
       } else if (t.status === 'overpaid') {
         paidStack =
           '<span class="paid-main is-paid">' + Store.formatMoney(t.paid) + '</span>' +
@@ -662,7 +692,7 @@
       } else if (t.status === 'partial') {
         paidStack =
           '<span class="paid-main is-partial">' + Store.formatMoney(t.paid) + '</span>' +
-          '<span class="paid-sub">ค้าง ' + Store.formatMoney(t.remaining) + '</span>' +
+          '<span class="paid-sub">ขาด ' + Store.formatMoney(t.remaining) + '</span>' +
           '<div class="mini-bar"><div class="mini-bar-fill" style="width:' + t.pct + '%"></div></div>';
       } else {
         paidStack =
@@ -715,10 +745,15 @@
           '<td class="col-slip no-print">' + slipHtml + '</td>' +
           '<td class="col-actions no-print">' +
             '<div class="row-actions">' +
-              '<button type="button" class="row-act-btn pay" data-act="detail" data-id="' + m.id + '" title="บันทึกจ่าย / แนบสลิป / แก้ไข">' +
+              (isPartial
+                ? '<button type="button" class="row-act-btn topup" data-act="topup" data-id="' + m.id + '" title="บันทึกโอนเพิ่มส่วนที่ขาด (' + Store.formatMoney(t.remaining) + ') ให้ครบในคลิกเดียว"><span>เติมครบ</span></button>'
+                : (!isPaid && t.due > 0
+                  ? '<button type="button" class="row-act-btn short" data-act="quick-short" data-id="' + m.id + '" title="บันทึกกรณีโอนมาไม่ครบยอด"><span>ไม่ครบ</span></button>'
+                  : '')) +
+              '<button type="button" class="row-act-btn pay" data-act="detail" data-id="' + m.id + '" title="บันทึกจ่าย / ปิดยอดส่วนต่าง / แนบสลิป">' +
                 '<svg class="ic"><use href="#i-wallet"/></svg><span>จ่าย</span>' +
               '</button>' +
-              '<button type="button" class="row-act-btn qr" data-act="qr" data-id="' + m.id + '" title="สร้าง QR พร้อมเพย์ตามยอดค้าง">' +
+              '<button type="button" class="row-act-btn qr" data-act="qr" data-id="' + m.id + '" title="สร้าง QR พร้อมเพย์ตามยอดขาด">' +
                 '<svg class="ic"><use href="#i-qr"/></svg>' +
               '</button>' +
               '<button type="button" class="row-act-btn" data-act="remind" data-id="' + m.id + '" title="คัดลอกข้อความแจ้งยอดรายคน">' +
@@ -1410,8 +1445,10 @@
     $('modalMemberStatusBadge').innerHTML =
       '<span class="status-badge status-' + t.status + '">' + Store.statusLabel(t.status) + '</span>';
 
-    var thirdLabel = t.overpaid > 0 ? 'จ่ายเกิน (รอทอน)' : 'ค้างชำระ';
-    var thirdVal = t.overpaid > 0 ? Store.formatMoney(t.overpaid) : Store.formatMoney(t.remaining);
+    var thirdLabel = t.overpaid > 0 ? 'จ่ายเกิน (รอทอน)' : (t.waived > 0 && t.remaining === 0 ? 'ยกเว้นส่วนต่าง' : 'ยังขาดอีก');
+    var thirdVal = t.overpaid > 0
+      ? Store.formatMoney(t.overpaid)
+      : (t.waived > 0 && t.remaining === 0 ? Store.formatMoney(t.waived) : Store.formatMoney(t.remaining));
     var thirdCls = t.overpaid > 0 ? 'over' : (t.remaining > 0 ? 'rem' : 'paid');
 
     $('memberSummaryStrip').innerHTML =
@@ -1419,9 +1456,18 @@
       '<div class="ms-cell"><div class="ms-label">จ่ายแล้ว (' + t.pct + '%)</div><div class="ms-val paid">' + Store.formatMoney(t.paid) + '</div></div>' +
       '<div class="ms-cell"><div class="ms-label">' + thirdLabel + '</div><div class="ms-val ' + thirdCls + '">' + thirdVal + '</div></div>';
 
+    var waiveBox = $('waiveBox');
+    if (waiveBox) {
+      waiveBox.hidden = t.remaining <= 0;
+      if (t.remaining > 0) {
+        $('waiveBoxAmount').textContent = Store.formatMoney(t.remaining);
+        $('fWaiveReason').value = '';
+      }
+    }
+
     var chips = [];
     if (t.remaining > 0) {
-      chips.push({ label: 'ครบที่เหลือ (' + Store.formatMoneyPlain(t.remaining) + ')', val: t.remaining });
+      chips.push({ label: 'ครบที่ขาด (' + Store.formatMoneyPlain(t.remaining) + ')', val: t.remaining });
       if (t.remaining >= 20) {
         var half = Store.round2(t.remaining / 2);
         chips.push({ label: '50% (' + Store.formatMoneyPlain(half) + ')', val: half });
@@ -1445,17 +1491,20 @@
       var sorted = m.payments.slice().reverse();
       histEl.innerHTML = sorted.map(function (p, idx) {
         var num = m.payments.length - idx;
+        var waive = Store.isWaivePayment(p);
         return (
-          '<div class="pay-hist-item">' +
+          '<div class="pay-hist-item' + (waive ? ' is-waive' : '') + '">' +
             '<div>' +
-              '<div class="pay-hist-amt">+' + Store.formatMoney(p.amount) + '</div>' +
-              '<div class="pay-hist-meta">งวดที่ ' + num + ' • ' +
+              '<div class="pay-hist-amt' + (waive ? ' is-waive' : '') + '">' +
+                (waive ? 'ยกเว้น ' + Store.formatMoney(p.amount) + '<span class="waive-tag">ปิดยอดส่วนต่าง</span>' : '+' + Store.formatMoney(p.amount)) +
+              '</div>' +
+              '<div class="pay-hist-meta">' + (waive ? 'รายการปิดยอด' : 'งวดที่ ' + num) + ' • ' +
                 Store.escapeHtml(Store.getMethodLabel(p.method)) +
                 (p.date ? ' • ' + Store.formatThaiDateTime(p.date) : '') +
                 (p.note ? ' • ' + Store.escapeHtml(p.note) : '') +
               '</div>' +
             '</div>' +
-            '<button type="button" class="icon-btn" data-del-pay="' + p.id + '" title="ลบรายการจ่ายนี้" aria-label="ลบรายการจ่าย">' +
+            '<button type="button" class="icon-btn" data-del-pay="' + p.id + '" title="' + (waive ? 'ยกเลิกการปิดยอดส่วนต่าง' : 'ลบรายการจ่ายนี้') + '" aria-label="ลบรายการจ่าย">' +
               '<svg class="ic"><use href="#i-trash"/></svg>' +
             '</button>' +
           '</div>'
@@ -1650,7 +1699,283 @@
     if (!anyOpen) document.body.style.overflow = '';
   }
 
+  // ---- Waive / Forgive Shortfall ----
+
+  function waiveMemberShortfall(list, member, reason) {
+    if (!list || !member) return false;
+    var t = Store.computeMemberTotals(member);
+    if (t.remaining <= 0) {
+      showToast('รายการนี้ไม่มียอดขาดให้ยกเว้นแล้ว');
+      return false;
+    }
+    var snap = snapshotState();
+    var waivedAmt = t.remaining;
+    member.payments.push({
+      id: Store.uid('pay'),
+      amount: waivedAmt,
+      date: Store.nowLocalDateTime(),
+      method: 'waive',
+      note: String(reason || '').trim() || 'ยกเว้นส่วนต่าง (ปิดยอด)',
+      isWaive: true
+    });
+    member.markedPaid = false;
+    persist(true);
+    renderAll();
+    if (ui.activeMemberId === member.id) renderMemberModalContent();
+    showToast('ปิดยอดให้ "' + member.name + '" (ยกเว้นส่วนต่าง ' + Store.formatMoney(waivedAmt) + ') แล้ว', {
+      onUndo: function () {
+        restoreSnapshot(snap);
+        if (ui.activeMemberId === member.id) renderMemberModalContent();
+      }
+    });
+    return true;
+  }
+
+  // ---- Quick Underpaid / Shortfall Modal ----
+
+  function openQuickShortModal(memberId) {
+    var list = getActiveList();
+    var m = findMember(list, memberId);
+    if (!m) return;
+    var t = Store.computeMemberTotals(m);
+    ui.quickShortMemberId = memberId;
+
+    $('modalQuickShortTitle').textContent = 'บันทึกยอดโอนไม่ครบ — ' + m.name;
+    $('qsSummaryStrip').innerHTML =
+      '<div class="ms-cell"><div class="ms-label">ยอดต้องจ่าย</div><div class="ms-val">' + Store.formatMoney(t.due) + '</div></div>' +
+      '<div class="ms-cell"><div class="ms-label">โอนแล้วก่อนหน้า</div><div class="ms-val paid">' + Store.formatMoney(t.paid) + '</div></div>' +
+      '<div class="ms-cell"><div class="ms-label">ยังขาดอยู่</div><div class="ms-val rem">' + Store.formatMoney(t.remaining) + '</div></div>';
+
+    var chips = [];
+    if (t.remaining >= 20) {
+      var half = Store.round2(t.remaining / 2);
+      chips.push({ label: '50% (' + Store.formatMoneyPlain(half) + ')', val: half });
+    }
+    [20, 50, 100].forEach(function (deduct) {
+      if (t.remaining > deduct) {
+        var v = Store.round2(t.remaining - deduct);
+        chips.push({ label: 'ขาด ' + deduct + ' (' + Store.formatMoneyPlain(v) + ')', val: v });
+      }
+    });
+    $('qsQuickChips').innerHTML = chips.map(function (c) {
+      return '<button type="button" class="mini-chip" data-qs-chip="' + c.val + '">' + Store.escapeHtml(c.label) + '</button>';
+    }).join('');
+
+    $('fQsAmount').value = '';
+    $('fQsMethod').value = 'promptpay';
+    $('fQsNote').value = '';
+    $('qsWaiveRow').hidden = t.remaining <= 0;
+    updateQuickShortDiff();
+    openModal('modalQuickShort');
+  }
+
+  function updateQuickShortDiff() {
+    var list = getActiveList();
+    var m = findMember(list, ui.quickShortMemberId);
+    var box = $('qsLiveDiff');
+    if (!m || !box) return;
+    var t = Store.computeMemberTotals(m);
+    var entered = Store.round2($('fQsAmount').value || 0);
+
+    if (!Number.isFinite(entered) || entered <= 0) {
+      box.className = 'qs-live-diff';
+      box.textContent = 'กรอกยอดที่โอนมาจริง ระบบจะคำนวณส่วนต่างที่ขาดให้ทันที';
+      return;
+    }
+
+    var newSettled = Store.round2(t.settled + entered);
+    var newRem = Store.round2(t.due - newSettled);
+    var pct = t.due > 0 ? Math.min(100, Math.round((newSettled / t.due) * 100)) : 100;
+
+    if (newRem > 0) {
+      box.className = 'qs-live-diff is-short';
+      box.textContent = 'โอนไม่ครบ — จะยังขาดอีก ' + Store.formatMoney(newRem) + ' (จ่ายแล้ว ' + pct + '%)';
+    } else if (newRem === 0) {
+      box.className = 'qs-live-diff is-full';
+      box.textContent = 'ครบยอดพอดี! สถานะจะเปลี่ยนเป็น "จ่ายครบแล้ว"';
+    } else {
+      box.className = 'qs-live-diff is-over';
+      box.textContent = 'โอนเกินยอด ' + Store.formatMoney(Math.abs(newRem)) + ' (รอทอน)';
+    }
+  }
+
+  function submitQuickShort(afterAction) {
+    var list = getActiveList();
+    var m = findMember(list, ui.quickShortMemberId);
+    if (!list || !m) return;
+    var amt = Store.round2($('fQsAmount').value);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      showToast('กรุณาระบุยอดเงินที่โอนมาจริงมากกว่า 0', { error: true });
+      $('fQsAmount').focus();
+      return;
+    }
+    var snap = snapshotState();
+    m.payments.push({
+      id: Store.uid('pay'),
+      amount: amt,
+      date: Store.nowLocalDateTime(),
+      method: $('fQsMethod').value || 'promptpay',
+      note: $('fQsNote').value.trim() || 'โอนไม่ครบยอด'
+    });
+    m.markedPaid = false;
+    persist(true);
+    closeModal('modalQuickShort');
+    renderAll();
+
+    var afterT = Store.computeMemberTotals(m);
+    if (afterAction === 'qr' && afterT.remaining > 0) {
+      showToast('บันทึก ' + Store.formatMoney(amt) + ' แล้ว (ขาดอีก ' + Store.formatMoney(afterT.remaining) + ')');
+      openQrModal(m.id);
+    } else if (afterAction === 'remind') {
+      var msg = Store.buildSingleReminder(list, m, state.settings);
+      copyText(msg).then(function () {
+        showToast('บันทึกยอดและคัดลอกข้อความทวงส่วนต่างให้ "' + m.name + '" แล้ว');
+      });
+    } else {
+      var msgTxt = afterT.remaining > 0
+        ? 'บันทึกยอด ' + Store.formatMoney(amt) + ' ให้ "' + m.name + '" (ยังขาด ' + Store.formatMoney(afterT.remaining) + ')'
+        : 'บันทึกยอด ' + Store.formatMoney(amt) + ' ให้ "' + m.name + '" ครบแล้ว';
+      showToast(msgTxt, { onUndo: function () { restoreSnapshot(snap); } });
+    }
+  }
+
+  // ---- Cross-List Outstanding & Underpaid Overview Modal ----
+
+  function resolveFallbackPromptPay() {
+    if (state.settings && state.settings.defaultPromptPayId) {
+      return { id: state.settings.defaultPromptPayId, name: state.settings.defaultPromptPayName || '' };
+    }
+    var active = getActiveList();
+    if (active && active.promptPayId) {
+      return { id: active.promptPayId, name: active.promptPayName || '' };
+    }
+    for (var i = 0; i < state.lists.length; i++) {
+      if (!state.lists[i].archived && state.lists[i].promptPayId) {
+        return { id: state.lists[i].promptPayId, name: state.lists[i].promptPayName || '' };
+      }
+    }
+    return { id: '', name: '' };
+  }
+
+  function openCrossDebtModal(initialFilter) {
+    ui.crossDebtFilter = initialFilter || 'all';
+    ui.crossDebtSearch = '';
+    $('cdSearchInput').value = '';
+    renderCrossDebtModal();
+    closeMobileSidebar();
+    openModal('modalCrossDebt');
+  }
+
+  function renderCrossDebtModal() {
+    var agg = Store.aggregateCrossListDebts(state.lists);
+
+    $('cdKpiStrip').innerHTML =
+      '<div class="ms-cell"><div class="ms-label">จำนวนคนที่ยังค้าง</div><div class="ms-val">' + agg.totalDebtors + ' คน</div></div>' +
+      '<div class="ms-cell"><div class="ms-label">ขาดจากจ่ายไม่ครบ (' + agg.partialDebtorsCount + ' คน)</div><div class="ms-val" style="color:var(--partial)">' + Store.formatMoney(agg.partialShortfallTotal) + '</div></div>' +
+      '<div class="ms-cell"><div class="ms-label">ยอดขาดรวมทุกรายการ</div><div class="ms-val rem">' + Store.formatMoney(agg.totalRemaining) + '</div></div>';
+
+    $('cdCntAll').textContent = agg.totalDebtors;
+    $('cdCntPartial').textContent = agg.partialDebtorsCount;
+    $('cdCntMulti').textContent = agg.multiListCount;
+
+    document.querySelectorAll('#cdFilterBar .chip').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.cdFilter === ui.crossDebtFilter);
+    });
+
+    var q = ui.crossDebtSearch.trim().toLowerCase();
+    var filtered = agg.debtors.filter(function (d) {
+      if (ui.crossDebtFilter === 'partial' && !d.hasPartial) return false;
+      if (ui.crossDebtFilter === 'multi' && d.listCount < 2) return false;
+      if (q) {
+        var hay = (d.displayName + ' ' + (d.contact || '') + ' ' + d.items.map(function (i) { return i.listTitle; }).join(' ')).toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    $('btnCdExportCsv').disabled = agg.totalDebtors === 0;
+    $('btnCdCopySummary').disabled = filtered.length === 0;
+    if ($('btnCdShareSummary')) $('btnCdShareSummary').disabled = filtered.length === 0;
+
+    var listEl = $('cdList');
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<div class="cd-empty">' +
+        (agg.totalDebtors === 0 ? '🎉 ไม่มีคนค้างหรือจ่ายไม่ครบในรายการที่เปิดอยู่เลยครับ!' : 'ไม่พบรายชื่อตามตัวกรองที่เลือก') +
+      '</div>';
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(function (d) {
+      var rowsHtml = d.items.map(function (it) {
+        var statusTxt = it.status === 'partial'
+          ? 'โอนแล้ว ' + Store.formatMoney(it.paid) + ' / ' + Store.formatMoney(it.due) + ' • <span class="rem">ขาด ' + Store.formatMoney(it.remaining) + '</span>'
+          : 'ยังไม่จ่าย • <span class="rem">ค้าง ' + Store.formatMoney(it.remaining) + '</span>';
+        return (
+          '<div class="cd-item-row">' +
+            '<div class="cd-item-info">' +
+              '<div class="cd-item-title">' + Store.escapeHtml(it.listTitle) +
+                (it.isOverdue ? ' <span class="nav-tag-overdue">(เลยกำหนด)</span>' : '') +
+              '</div>' +
+              '<div class="cd-item-meta">' + statusTxt + '</div>' +
+            '</div>' +
+            '<div class="cd-item-btns">' +
+              '<button type="button" class="btn btn-sm btn-secondary" data-cd-act="goto" data-list-id="' + Store.escapeHtml(it.listId) + '" data-member-id="' + Store.escapeHtml(it.memberId) + '">เปิดดู</button>' +
+              '<button type="button" class="btn btn-sm btn-primary" data-cd-act="pay-one" data-list-id="' + Store.escapeHtml(it.listId) + '" data-member-id="' + Store.escapeHtml(it.memberId) + '">เติมครบ</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+
+      return (
+        '<div class="cd-card">' +
+          '<div class="cd-card-head">' +
+            '<div class="cd-person-title">' +
+              '<span class="cd-person-name">' + Store.escapeHtml(d.displayName) + '</span>' +
+              (d.contact ? '<span class="person-contact">' + Store.escapeHtml(d.contact) + '</span>' : '') +
+              '<span class="pill-badge">' + d.listCount + ' รายการ</span>' +
+              (d.hasPartial ? '<span class="status-badge status-partial">มีจ่ายไม่ครบ</span>' : '') +
+            '</div>' +
+            '<div class="cd-total-rem">ขาดรวม ' + Store.formatMoney(d.totalRemaining) + '</div>' +
+          '</div>' +
+          '<div class="cd-items">' + rowsHtml + '</div>' +
+          '<div class="cd-card-foot">' +
+            '<button type="button" class="btn btn-sm btn-promptpay" data-cd-act="qr-all" data-key="' + Store.escapeHtml(d.key) + '">' +
+              '<svg class="ic"><use href="#i-qr"/></svg>QR รวมยอด (' + Store.formatMoneyPlain(d.totalRemaining) + ')' +
+            '</button>' +
+            '<button type="button" class="btn btn-sm btn-secondary" data-cd-act="remind-all" data-key="' + Store.escapeHtml(d.key) + '">' +
+              '<svg class="ic"><use href="#i-copy"/></svg>คัดลอกทวงรวม' +
+            '</button>' +
+            '<button type="button" class="btn btn-sm btn-primary" data-cd-act="pay-all" data-key="' + Store.escapeHtml(d.key) + '">' +
+              '<svg class="ic"><use href="#i-check"/></svg>จ่ายครบทั้งหมด' +
+            '</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+  }
+
   // ---- PromptPay QR Modal ----
+
+  function openQrCustom(options) {
+    options = options || {};
+    var pp = options.promptPay || resolveFallbackPromptPay();
+    ui.qrContext = {
+      memberId: options.memberId || null,
+      personName: options.personName || '',
+      listTitle: options.listTitle || 'หารกัน'
+    };
+    $('modalQrTitle').textContent = options.title || ('QR พร้อมเพย์ — ' + (options.personName || options.listTitle || 'หารกัน'));
+    $('fQrId').value = pp.id || '';
+    $('fQrName').value = pp.name || '';
+    $('fQrAmount').value = options.amount > 0 ? options.amount : '';
+
+    var tag = $('qrPersonTag');
+    tag.textContent = options.personName ? ('ผู้ชำระ: ' + options.personName + (options.subtitle ? ' (' + options.subtitle + ')' : '')) : ui.qrContext.listTitle;
+    tag.hidden = false;
+
+    renderQrPreview();
+    openModal('modalQr');
+  }
 
   function openQrModal(memberId) {
     var list = getActiveList();
@@ -1659,30 +1984,21 @@
     var m = memberId ? findMember(list, memberId) : null;
     var t = m ? Store.computeMemberTotals(m) : null;
 
-    ui.qrContext = {
-      memberId: m ? m.id : null,
-      personName: m ? m.name : '',
-      listTitle: list.title
-    };
-
-    $('modalQrTitle').textContent = m ? 'QR พร้อมเพย์ — ' + m.name : 'QR พร้อมเพย์ — ' + list.title;
-    $('fQrId').value = pp.id || '';
-    $('fQrName').value = pp.name || '';
-
-    var initialAmt = '';
+    var initialAmt = 0;
     if (m && t) {
-      initialAmt = t.remaining > 0 ? t.remaining : (t.due > 0 ? t.due : '');
+      initialAmt = t.remaining > 0 ? t.remaining : (t.due > 0 ? t.due : 0);
     } else if (list.defaultAmount > 0) {
       initialAmt = list.defaultAmount;
     }
-    $('fQrAmount').value = initialAmt;
 
-    var tag = $('qrPersonTag');
-    tag.textContent = m ? 'ผู้ชำระ: ' + m.name : list.title;
-    tag.hidden = false;
-
-    renderQrPreview();
-    openModal('modalQr');
+    openQrCustom({
+      memberId: m ? m.id : null,
+      personName: m ? m.name : '',
+      listTitle: list.title,
+      amount: initialAmt,
+      promptPay: pp,
+      subtitle: (m && t && t.status === 'partial') ? 'ยอดขาด' : ''
+    });
   }
 
   function renderQrPreview() {
@@ -1797,10 +2113,13 @@
 
   // ---- LINE Summary Modal ----
 
-  function openSummaryModal() {
+  function openSummaryModal(forcedPreset) {
     var list = getActiveList();
     if (!list) return;
     var p = state.settings.summaryPrefs;
+    if (typeof forcedPreset === 'string' && forcedPreset) {
+      p.preset = forcedPreset;
+    }
     $('sumShowAmount').checked = p.showAmount !== false;
     $('sumShowTotals').checked = p.showTotals !== false;
     $('sumShowDueDate').checked = p.showDueDate !== false;
@@ -2045,9 +2364,23 @@
     $('btnCloseSidebar').addEventListener('click', closeMobileSidebar);
     $('sidebarBackdrop').addEventListener('click', closeMobileSidebar);
     $('btnMobileQr').addEventListener('click', function () { openQrModal(null); });
-    $('btnMobileSummary').addEventListener('click', openSummaryModal);
+    $('btnMobileSummary').addEventListener('click', function () { openSummaryModal(); });
 
     $('btnNewList').addEventListener('click', openNewListModal);
+    $('btnOpenCrossDebt').addEventListener('click', function () { openCrossDebtModal('all'); });
+    $('btnBannerFilterPartial').addEventListener('click', function () {
+      ui.memberFilter = ui.memberFilter === 'partial' ? 'all' : 'partial';
+      renderWorkspace();
+    });
+    $('btnBannerCopyShort').addEventListener('click', function () {
+      var list = getActiveList();
+      if (!list) return;
+      var msg = Store.buildLineSummary(list, Object.assign({}, state.settings.summaryPrefs, { preset: 'partial_only' }), state.settings);
+      copyText(msg).then(function () {
+        showToast('คัดลอกรายชื่อทวงยอดขาด (ส่ง LINE) เรียบร้อยแล้ว');
+      });
+    });
+    $('btnBannerOpenSummary').addEventListener('click', function () { openSummaryModal('partial_only'); });
     $('btnEmptyCreate').addEventListener('click', openNewListModal);
     $('btnEmptyRestore').addEventListener('click', openBackupModal);
     $('listSearchInput').addEventListener('input', function (e) {
@@ -2095,7 +2428,7 @@
     });
 
     $('btnListQr').addEventListener('click', function () { openQrModal(null); });
-    $('btnLineSummary').addEventListener('click', openSummaryModal);
+    $('btnLineSummary').addEventListener('click', function () { openSummaryModal(); });
     $('btnExportCsv').addEventListener('click', exportCurrentListCsv);
     $('btnCloneList').addEventListener('click', openCloneModal);
     $('btnPrintList').addEventListener('click', function () {
@@ -2173,6 +2506,8 @@
       if (!list) return;
 
       if (act === 'toggle') toggleMemberPaid(id);
+      else if (act === 'topup') toggleMemberPaid(id);
+      else if (act === 'quick-short') openQuickShortModal(id);
       else if (act === 'detail') openMemberModal(id, 'pay');
       else if (act === 'inline-due') startInlineDueEdit(btn, id);
       else if (act === 'qr') openQrModal(id);
@@ -2505,6 +2840,151 @@
 
     $('formSettings').addEventListener('submit', handleSaveSettings);
     $('fSetPpId').addEventListener('input', function () { updatePromptPayHint('fSetPpId', 'fSetPpHint'); });
+
+    // Waive shortfall inside member modal
+    $('btnWaiveRemaining').addEventListener('click', function () {
+      var list = getActiveList();
+      var m = findMember(list, ui.activeMemberId);
+      if (!list || !m) return;
+      waiveMemberShortfall(list, m, $('fWaiveReason').value);
+    });
+
+    // Quick Underpaid Modal events
+    $('fQsAmount').addEventListener('input', updateQuickShortDiff);
+    $('qsQuickChips').addEventListener('click', function (e) {
+      var chip = e.target.closest('[data-qs-chip]');
+      if (!chip) return;
+      $('fQsAmount').value = chip.dataset.qsChip;
+      updateQuickShortDiff();
+      $('fQsAmount').focus();
+    });
+    $('formQuickShort').addEventListener('submit', function (e) {
+      e.preventDefault();
+      submitQuickShort('close');
+    });
+    $('btnQsSaveQr').addEventListener('click', function () { submitQuickShort('qr'); });
+    $('btnQsSaveRemind').addEventListener('click', function () { submitQuickShort('remind'); });
+    $('btnQsWaive').addEventListener('click', function () {
+      var list = getActiveList();
+      var m = findMember(list, ui.quickShortMemberId);
+      if (!list || !m) return;
+      if (waiveMemberShortfall(list, m, $('fQsNote').value)) {
+        closeModal('modalQuickShort');
+      }
+    });
+
+    // Cross-List Debt Overview Modal events
+    $('cdFilterBar').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-cd-filter]');
+      if (!btn) return;
+      ui.crossDebtFilter = btn.dataset.cdFilter;
+      renderCrossDebtModal();
+    });
+    $('cdSearchInput').addEventListener('input', function (e) {
+      ui.crossDebtSearch = e.target.value;
+      renderCrossDebtModal();
+    });
+    $('cdList').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-cd-act]');
+      if (!btn) return;
+      var act = btn.dataset.cdAct;
+      var agg = Store.aggregateCrossListDebts(state.lists);
+
+      if (act === 'goto') {
+        state.activeListId = btn.dataset.listId;
+        ui.memberFilter = 'all';
+        persist();
+        closeModal('modalCrossDebt');
+        renderAll();
+        openMemberModal(btn.dataset.memberId, 'pay');
+        return;
+      }
+      if (act === 'pay-one') {
+        var list = state.lists.find(function (l) { return l.id === btn.dataset.listId; });
+        var m = findMember(list, btn.dataset.memberId);
+        if (!list || !m) return;
+        var t = Store.computeMemberTotals(m);
+        if (t.remaining <= 0) return;
+        var snap = snapshotState();
+        m.payments.push({
+          id: Store.uid('pay'),
+          amount: t.remaining,
+          date: Store.nowLocalDateTime(),
+          method: 'promptpay',
+          note: t.status === 'partial' ? 'ชำระส่วนที่ขาด' : ''
+        });
+        list.updatedAt = new Date().toISOString();
+        persist();
+        renderAll();
+        renderCrossDebtModal();
+        showToast('บันทึกครบให้ "' + m.name + '" (' + list.title + ') แล้ว', {
+          onUndo: function () { restoreSnapshot(snap); renderCrossDebtModal(); }
+        });
+        return;
+      }
+
+      var debtor = agg.debtors.find(function (d) { return d.key === btn.dataset.key; });
+      if (!debtor) return;
+
+      if (act === 'qr-all') {
+        closeModal('modalCrossDebt');
+        openQrCustom({
+          personName: debtor.displayName,
+          listTitle: 'ยอดค้างรวม ' + debtor.listCount + ' รายการ',
+          subtitle: debtor.listCount + ' รายการ',
+          amount: debtor.totalRemaining
+        });
+      } else if (act === 'remind-all') {
+        var msg = Store.buildCrossPersonReminder(debtor, state.settings, resolveFallbackPromptPay());
+        copyText(msg).then(function () {
+          showToast('คัดลอกข้อความทวงยอดรวมคุณ "' + debtor.displayName + '" แล้ว');
+        });
+      } else if (act === 'pay-all') {
+        var snapAll = snapshotState();
+        var nowStr = Store.nowLocalDateTime();
+        debtor.items.forEach(function (it) {
+          var lst = state.lists.find(function (l) { return l.id === it.listId; });
+          var mem = findMember(lst, it.memberId);
+          if (!lst || !mem) return;
+          var mt = Store.computeMemberTotals(mem);
+          if (mt.remaining > 0) {
+            mem.payments.push({
+              id: Store.uid('pay'),
+              amount: mt.remaining,
+              date: nowStr,
+              method: 'promptpay',
+              note: 'ชำระรวมยอดค้าง'
+            });
+            lst.updatedAt = new Date().toISOString();
+          }
+        });
+        persist();
+        renderAll();
+        renderCrossDebtModal();
+        showToast('บันทึกจ่ายครบทุกรายการให้ "' + debtor.displayName + '" (' + Store.formatMoney(debtor.totalRemaining) + ') แล้ว', {
+          onUndo: function () { restoreSnapshot(snapAll); renderCrossDebtModal(); }
+        });
+      }
+    });
+    $('btnCdCopySummary').addEventListener('click', function () {
+      var agg = Store.aggregateCrossListDebts(state.lists);
+      var msg = Store.buildCrossAllSummary(agg, state.settings, ui.crossDebtFilter, resolveFallbackPromptPay());
+      copyText(msg).then(function () {
+        showToast('คัดลอกสรุปยอดค้างรวมส่ง LINE เรียบร้อยแล้ว');
+      });
+    });
+    $('btnCdShareSummary').addEventListener('click', function () {
+      var bridge = getAndroidBridge();
+      if (!bridge || typeof bridge.shareText !== 'function') return;
+      var agg = Store.aggregateCrossListDebts(state.lists);
+      var msg = Store.buildCrossAllSummary(agg, state.settings, ui.crossDebtFilter, resolveFallbackPromptPay());
+      bridge.shareText(msg, 'แชร์สรุปยอดค้างรวม');
+    });
+    $('btnCdExportCsv').addEventListener('click', function () {
+      var agg = Store.aggregateCrossListDebts(state.lists);
+      var csv = Store.buildCrossDebtCsv(agg);
+      downloadBlob(csv, 'สรุปคนค้าง_จ่ายไม่ครบ_หารกัน_' + Store.todayIso() + '.csv', 'text/csv;charset=utf-8;', 'ส่งออก CSV ยอดค้างรวมเรียบร้อยแล้ว');
+    });
 
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
