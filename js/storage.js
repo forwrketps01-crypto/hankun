@@ -1030,6 +1030,13 @@
       defaultPromptPayName: '',
       showArchived: false,
       demoBannerDismissed: false,
+      cloudSync: {
+        enabled: false,
+        supabaseUrl: '',
+        anonKey: '',
+        roomCode: '',
+        syncSecret: ''
+      },
       summaryPrefs: {
         preset: 'standard',
         showAmount: true,
@@ -1052,7 +1059,8 @@
         date: String((p && p.date) || ''),
         method: waive ? 'waive' : String((p && p.method) || 'promptpay'),
         note: String((p && p.note) || ''),
-        isWaive: waive
+        isWaive: waive,
+        autoRef: String((p && p.autoRef) || '')
       };
     }).filter(function (p) { return p.amount > 0; }) : [];
 
@@ -1094,6 +1102,7 @@
     var defaults = createDefaultSettings();
     var incomingSettings = (raw && raw.settings) || {};
     var settings = Object.assign({}, defaults, incomingSettings, {
+      cloudSync: Object.assign({}, defaults.cloudSync, incomingSettings.cloudSync || {}),
       summaryPrefs: Object.assign({}, defaults.summaryPrefs, incomingSettings.summaryPrefs || {})
     });
     var lists = Array.isArray(raw && raw.lists) ? raw.lists.map(sanitizeList).filter(Boolean) : [];
@@ -1105,7 +1114,8 @@
       schemaVersion: SCHEMA_VERSION,
       activeListId: activeListId,
       settings: settings,
-      lists: lists
+      lists: lists,
+      incomingTransfers: Array.isArray(raw && raw.incomingTransfers) ? raw.incomingTransfers.slice(0, 100) : []
     };
   }
 

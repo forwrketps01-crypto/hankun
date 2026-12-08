@@ -148,6 +148,7 @@ Write-Host '[2/6] Linking resources & assets with aapt2...'
   --target-sdk-version 34 `
   --version-code $VerCode `
   --version-name $AppVersion `
+  --replace-version `
   -o $unaligned `
   $resZip
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }

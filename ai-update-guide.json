@@ -1,6 +1,6 @@
 {
   "$comment": "คู่มือขั้นตอนสำหรับ AI ทุกตัวที่จะแก้โปรแกรม 'หารกัน (HanKun)' — กฎที่ต้องทำตามอยู่ใน program-rules.json (อ่านก่อนไฟล์นี้) · ไฟล์นี้บอกขั้นตอนและคำสั่ง: before_update → while_editing → publish → verify_after_publish",
-  "guide_version": 1,
+  "guide_version": 2,
   "project": {
     "name": "หารกัน (HanKun)",
     "description": "โปรแกรมเช็คลิสต์คนจ่ายเงิน หารค่าใช้จ่าย สร้าง QR พร้อมเพย์ เก็บสลิป — เว็บ static (HTML/CSS/JS ล้วน) ไม่มี build step ไม่มีเซิร์ฟเวอร์ รองรับทั้งเบราว์เซอร์ PWA และ Android APK",
@@ -86,6 +86,7 @@
     "styles.css": "สไตล์ทั้งหมด · ใช้ตัวแปร CSS ใน :root และ [data-theme='dark']",
     "js/app.js": "ตรรกะหน้าจอทั้งหมด, event handlers, modal, AndroidBridge hooks",
     "js/storage.js": "ชั้นข้อมูล (window.PayListStore): localStorage ('hankun_state_v1') + IndexedDB ('hankun_slips_db') + คำนวณยอด/หารบิล/CSV/LINE — ห้ามเปลี่ยน key (R4)",
+    "js/kplus-sync.js": "ระบบตรวจจับเงินเข้า K PLUS (window.HanKunKPlus): พาร์สข้อความแจ้งเตือน, ใส่เศษสตางค์ระบุตัวตน .01/.02, จับคู่อัตโนมัติ และซิงค์ Supabase ฟรีเมื่อผู้ใช้ตั้งค่าเอง",
     "js/promptpay.js": "สร้าง payload QR พร้อมเพย์ (EMVCo + CRC16) และการ์ด PNG",
     "js/qrcode.js": "ตัวสร้าง QR code (ISO/IEC 18004, ECC M, Versions 1–10 ออฟไลน์)",
     "js/version.js": "เลขเวอร์ชันปัจจุบัน + notes (window.HANKUN_VERSION) — แหล่งความจริงเดียวของเวอร์ชัน",
@@ -93,7 +94,7 @@
     "sw.js": "Service Worker แคช APP_SHELL สำหรับใช้งานออฟไลน์",
     "manifest.webmanifest": "ข้อมูลติดตั้ง PWA",
     "icons/": "ไอคอนแอป PWA",
-    "android/": "โปรเจกต์ Android WebView (MainActivity.java, ShareFileProvider.java, res/, build-apk.ps1) สำหรับสร้าง HanKun-vX.Y.Z.apk (ห้าม commit *.jks / *.apk)",
+    "android/": "โปรเจกต์ Android WebView (MainActivity.java, KPlusNotificationListener.java, ShareFileProvider.java, res/, build-apk.ps1) สำหรับสร้าง HanKun-vX.Y.Z.apk (ห้าม commit *.jks / *.apk)",
     "CHANGELOG.md": "ประวัติการแก้ไข (เวอร์ชันใหม่อยู่บนสุด)",
     "UPDATE.bat / tools/update.ps1": "เมนูอัปเดตและส่งงานขึ้น Git สำหรับผู้ใช้ Windows",
     "OPEN-HANKUN.bat": "git pull --ff-only แล้วเปิด index.html ในเบราว์เซอร์",
@@ -109,7 +110,7 @@
     "test_locally": {
       "command": "python -m http.server 8080 --bind 127.0.0.1",
       "open": "http://localhost:8080/",
-      "syntax_check": "node -e \"for (const f of ['js/qrcode.js','js/promptpay.js','js/storage.js','js/app.js','js/version.js','js/pwa.js','sw.js']) new (require('vm').Script)(require('fs').readFileSync(f,'utf8'))\"",
+      "syntax_check": "node -e \"for (const f of ['js/qrcode.js','js/promptpay.js','js/storage.js','js/kplus-sync.js','js/app.js','js/version.js','js/pwa.js','sw.js']) new (require('vm').Script)(require('fs').readFileSync(f,'utf8'))\"",
       "build_apk": "powershell -ExecutionPolicy Bypass -File android/build-apk.ps1"
     }
   },

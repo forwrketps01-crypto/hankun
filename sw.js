@@ -15,6 +15,7 @@ var APP_SHELL = [
   './js/qrcode.js',
   './js/promptpay.js',
   './js/storage.js',
+  './js/kplus-sync.js',
   './js/app.js',
   './js/version.js',
   './js/pwa.js',

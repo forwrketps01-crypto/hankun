@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">หารกัน</string>
+    <string name="kplus_listener_label">หารกัน — ตรวจจับเงินเข้า K PLUS</string>
 </resources>

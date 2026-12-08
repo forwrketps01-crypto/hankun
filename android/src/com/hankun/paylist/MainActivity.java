@@ -21,6 +21,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
@@ -128,6 +129,30 @@ public class MainActivity extends Activity {
         } else {
             webView.loadUrl(START_URL);
         }
+
+        KPlusNotificationListener.setLiveCallback(this::deliverNativeTransfer);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.evaluateJavascript(
+                "window.__hankunOnAndroidResume && window.__hankunOnAndroidResume();",
+                null
+            );
+        }
+    }
+
+    private void deliverNativeTransfer(String eventJson) {
+        runOnUiThread(() -> {
+            if (webView != null && eventJson != null) {
+                webView.evaluateJavascript(
+                    "window.__hankunOnNativeTransfer && window.__hankunOnNativeTransfer(" + JSONObject.quote(eventJson) + ");",
+                    null
+                );
+            }
+        });
     }
 
     @Override
@@ -140,6 +165,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        KPlusNotificationListener.setLiveCallback(null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback);
             backInvokedCallback = null;
@@ -507,6 +533,63 @@ public class MainActivity extends Activity {
                 PrintDocumentAdapter adapter = webView.createPrintDocumentAdapter(safeJob);
                 pm.print(safeJob, adapter, new PrintAttributes.Builder().build());
             });
+        }
+
+        @JavascriptInterface
+        public boolean isNotificationAccessEnabled() {
+            return KPlusNotificationListener.isNotificationAccessEnabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean openNotificationAccessSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+                    startActivity(intent);
+                } catch (ActivityNotFoundException e) {
+                    try {
+                        startActivity(new Intent(Settings.ACTION_SETTINGS));
+                    } catch (ActivityNotFoundException ignored) {
+                        Toast.makeText(MainActivity.this, "เปิดหน้าตั้งค่าสิทธิ์แจ้งเตือนไม่สำเร็จ", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getPendingTransfers() {
+            return KPlusNotificationListener.getPendingTransfersJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean ackTransfer(String eventId) {
+            return KPlusNotificationListener.ackTransfer(MainActivity.this, eventId);
+        }
+
+        @JavascriptInterface
+        public boolean clearPendingTransfers() {
+            return KPlusNotificationListener.clearPendingTransfers(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean saveCloudConfig(String json) {
+            return KPlusNotificationListener.saveCloudConfig(MainActivity.this, json);
+        }
+
+        @JavascriptInterface
+        public String getCloudConfig() {
+            return KPlusNotificationListener.getCloudConfig(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String getRecentNotificationLog() {
+            return KPlusNotificationListener.getRecentLogJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String getLastCloudStatus() {
+            return KPlusNotificationListener.getLastCloudStatusJson(MainActivity.this);
         }
     }
 

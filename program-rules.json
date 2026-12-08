@@ -1,6 +1,6 @@
 {
   "$comment": "กฎการแก้ไขโปรแกรม 'หารกัน (HanKun)' — ใช้ได้กับทุกคนและ AI ทุกตัว (Claude, ChatGPT/Codex, Gemini, Copilot, Cursor ฯลฯ) · อ่านไฟล์นี้ทั้งไฟล์ก่อนแก้ทุกครั้ง · กฎที่มี enforced_by ถูกตรวจจริงโดย tools/check-rules.sh (git hook ในเครื่อง + GitHub Actions) ละเมิดแล้ว commit/push/deploy จะไม่ผ่าน · ขั้นตอนและคำสั่งละเอียดดู ai-update-guide.json",
-  "rules_version": 1,
+  "rules_version": 2,
   "repo": {
     "url": "https://github.com/forwrketps01-crypto/hankun",
     "clone_url": "https://github.com/forwrketps01-crypto/hankun.git",
@@ -81,7 +81,7 @@
       "must": [
         "ห้ามเปลี่ยนชื่อ key เก็บข้อมูลใน js/storage.js: localStorage 'hankun_state_v1' (และ fallback/migration 'kepkrob_state_v1') และ IndexedDB 'hankun_slips_db' / object store 'slips'",
         "เปลี่ยนโครงสร้างข้อมูลได้เฉพาะเมื่อผู้ใช้อนุมัติ: เขียน migration ให้อ่านข้อมูลเก่าได้ + ไฟล์สำรอง JSON เก่ายังนำเข้าได้ + ออกเวอร์ชันแบบ major",
-        "ห้ามเพิ่มโค้ดที่ส่งข้อมูลผู้ใช้ออกนอกเครื่อง"
+        "ห้ามเพิ่มโค้ดที่ส่งข้อมูลผู้ใช้ออกนอกเครื่องโดยอัตโนมัติ (ยกเว้นระบบซิงค์ Supabase ที่ผู้ใช้กรอก URL/Key และเปิดใช้งานเองในเมนู K PLUS อัตโนมัติ)"
       ]
     },
     {
@@ -90,8 +90,8 @@
       "must": [
         "ข้อความจากผู้ใช้ที่ใส่ innerHTML ต้องผ่าน Store.escapeHtml() หรือใช้ textContent",
         "ห้าม inline <script>, onclick=, eval, new Function (CSP script-src 'self' บล็อก)",
-        "ห้ามเพิ่มโดเมนใน CSP (index.html) โดยไม่ได้รับอนุมัติ · api.github.com / raw.githubusercontent.com มีไว้เช็คเวอร์ชันเท่านั้น",
-        "ห้าม commit secrets / token / รหัสผ่าน / keystore (*.jks, *.keystore) / ข้อมูลส่วนตัว"
+        "ห้ามเพิ่มโดเมนใน CSP (index.html) โดยไม่ได้รับอนุมัติ · api.github.com / raw.githubusercontent.com มีไว้เช็คเวอร์ชัน และ https://*.supabase.co มีไว้ซิงค์ K PLUS เฉพาะเมื่อผู้ใช้ตั้งค่าเอง",
+        "ห้าม commit secrets / token / Supabase Key ส่วนตัว / รหัสผ่าน / keystore (*.jks, *.keystore) / ข้อมูลส่วนตัว"
       ]
     },
     {
@@ -101,7 +101,7 @@
         "เพิ่มไฟล์ที่แอปใช้ → เพิ่มใน APP_SHELL ของ sw.js และ (ถ้าอยู่นอก js/ icons/) ในบรรทัด cp ของ .github/workflows/deploy-pages.yml และ android/build-apk.ps1",
         "ห้ามแก้ CACHE_VERSION ใน sw.js เอง · ห้าม commit version.json (workflow สร้างให้)",
         "ไม่มี build step / npm — ห้ามเพิ่ม dependency โดยไม่ถาม",
-        "ลำดับ <script defer> ใน index.html ต้องเป็น: qrcode → promptpay → storage → app → version → pwa"
+        "ลำดับ <script defer> ใน index.html ต้องเป็น: qrcode → promptpay → storage → kplus-sync → app → version → pwa"
       ]
     },
     {
@@ -109,7 +109,7 @@
       "title": "ทดสอบก่อนส่ง",
       "must": [
         "เปิด python -m http.server 8080 แล้วตรวจ http://localhost:8080/ — ไม่มี error ใน console ไม่มี 'Refused to' (CSP) ฟีเจอร์ที่แก้ใช้ได้ทั้งธีมสว่าง/มืด",
-        "ตรวจ syntax: node -e \"for (const f of ['js/qrcode.js','js/promptpay.js','js/storage.js','js/app.js','js/version.js','js/pwa.js','sw.js']) new (require('vm').Script)(require('fs').readFileSync(f,'utf8'))\""
+        "ตรวจ syntax: node -e \"for (const f of ['js/qrcode.js','js/promptpay.js','js/storage.js','js/kplus-sync.js','js/app.js','js/version.js','js/pwa.js','sw.js']) new (require('vm').Script)(require('fs').readFileSync(f,'utf8'))\""
       ]
     },
     {

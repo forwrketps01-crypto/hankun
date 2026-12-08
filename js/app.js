@@ -7,6 +7,7 @@
   var Store = window.PayListStore;
   var PromptPay = window.PayListPromptPay;
   var QR = window.PayListQR;
+  var KPlus = window.HanKunKPlus;
 
   var $ = function (id) { return document.getElementById(id); };
 
@@ -26,6 +27,11 @@
     quickSlipMemberId: null,
     crossDebtFilter: 'all',
     crossDebtSearch: '',
+    activeKPlusTab: 'inbox',
+    kplusPollTimer: null,
+    kplusSyncInFlight: false,
+    kplusLastSyncOk: null,
+    kplusLastSyncMsg: '',
     qrContext: { memberId: null, personName: '', listTitle: '' },
     lightbox: { memberId: null, slips: [], index: 0 },
     slipCache: new Map(), // slipId -> dataUrl
@@ -782,6 +788,7 @@
   function renderAll() {
     renderSidebar();
     renderWorkspace();
+    updateKPlusIndicators();
   }
 
   // ---- Actions: Lists ----
@@ -2351,6 +2358,460 @@
     showToast('บันทึกบัญชีพร้อมเพย์หลักแล้ว');
   }
 
+  // ---- K PLUS Auto-Detection & Free Supabase Cloud Sync ----
+
+  function getCloudSyncConfig() {
+    if (!state.settings) state.settings = {};
+    if (!state.settings.cloudSync || typeof state.settings.cloudSync !== 'object') {
+      state.settings.cloudSync = {
+        enabled: false,
+        supabaseUrl: '',
+        anonKey: '',
+        roomCode: '',
+        syncSecret: ''
+      };
+    }
+    return state.settings.cloudSync;
+  }
+
+  function formatKpTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var p = function (n) { return n < 10 ? '0' + n : String(n); };
+    return p(d.getDate()) + '/' + p(d.getMonth() + 1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function countPendingIncoming() {
+    var log = KPlus ? KPlus.ensureTransferLog(state) : [];
+    var cnt = 0;
+    for (var i = 0; i < log.length; i++) {
+      if (log[i] && log[i].status === 'pending') cnt++;
+    }
+    return cnt;
+  }
+
+  function syncCloudConfigToAndroid() {
+    var bridge = getAndroidBridge();
+    if (!bridge || typeof bridge.saveCloudConfig !== 'function') return;
+    try {
+      bridge.saveCloudConfig(JSON.stringify(getCloudSyncConfig()));
+    } catch (e) { /* ignore */ }
+  }
+
+  function updateKPlusIndicators() {
+    if (!KPlus) return;
+    var cfg = getCloudSyncConfig();
+    var bridge = getAndroidBridge();
+    var androidEnabled = false;
+    if (bridge && typeof bridge.isNotificationAccessEnabled === 'function') {
+      try { androidEnabled = Boolean(bridge.isNotificationAccessEnabled()); } catch (e) { androidEnabled = false; }
+    }
+
+    var dotClass = 'kp-dot';
+    if (cfg.enabled) {
+      if (ui.kplusLastSyncOk === false) dotClass += ' is-err';
+      else dotClass += ' is-live';
+    } else if (androidEnabled) {
+      dotClass += ' is-live';
+    } else if (bridge) {
+      dotClass += ' is-warn';
+    }
+
+    var pending = countPendingIncoming();
+    ['kplusStatusDot', 'kplusSidebarDot'].forEach(function (id) {
+      var el = $(id);
+      if (el) el.className = dotClass;
+    });
+    ['kplusPendingBadge', 'kplusSidebarBadge'].forEach(function (id) {
+      var el = $(id);
+      if (!el) return;
+      el.hidden = pending === 0;
+      el.textContent = String(pending);
+    });
+    if ($('kpTabPendingCnt')) $('kpTabPendingCnt').textContent = String(pending);
+  }
+
+  function handleDetectedTransfer(transfer, opts) {
+    if (!KPlus || !transfer) return { action: 'invalid' };
+    opts = opts || {};
+    var snap = opts.withUndo ? snapshotState() : null;
+    var res = KPlus.processIncomingTransfer(state, transfer);
+    if (res.action === 'matched') {
+      persist(false);
+      renderAll();
+      if (!$('modalKPlus').hidden) renderKPlusModal();
+      showToast(
+        'K PLUS เงินเข้า ' + Store.formatMoney(res.record.amount) + ' → ตัดยอดให้ "' + res.record.matchedMemberName + '" แล้ว!',
+        snap ? { onUndo: function () { restoreSnapshot(snap); if (!$('modalKPlus').hidden) renderKPlusModal(); } } : undefined
+      );
+    } else if (res.action === 'pending') {
+      persist(false);
+      renderAll();
+      if (!$('modalKPlus').hidden) renderKPlusModal();
+      showToast(
+        'K PLUS เงินเข้า ' + Store.formatMoney(res.record.amount) + ' (รอเลือกจับคู่ในกล่อง K PLUS)',
+        snap ? { onUndo: function () { restoreSnapshot(snap); if (!$('modalKPlus').hidden) renderKPlusModal(); } } : undefined
+      );
+    }
+    return res;
+  }
+
+  function drainAndroidPendingTransfers() {
+    var bridge = getAndroidBridge();
+    if (!bridge || typeof bridge.getPendingTransfers !== 'function' || !KPlus) return;
+    try {
+      var raw = bridge.getPendingTransfers();
+      var list = JSON.parse(raw || '[]');
+      if (!Array.isArray(list) || list.length === 0) return;
+      for (var i = list.length - 1; i >= 0; i--) {
+        var ev = list[i];
+        if (!ev || !ev.eventId) continue;
+        var res = handleDetectedTransfer(ev);
+        if ((res.action === 'matched' || res.action === 'pending' || res.action === 'duplicate') && typeof bridge.ackTransfer === 'function') {
+          bridge.ackTransfer(ev.eventId);
+        }
+      }
+    } catch (e) { /* ignore malformed bridge payload */ }
+  }
+
+  function pollCloudTransfers(manual) {
+    if (!KPlus) return Promise.resolve();
+    var cfg = getCloudSyncConfig();
+    if (!cfg.enabled) return Promise.resolve();
+    if (ui.kplusSyncInFlight) return Promise.resolve();
+    if (!manual && (typeof document !== 'undefined' && document.hidden)) return Promise.resolve();
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      ui.kplusLastSyncOk = false;
+      ui.kplusLastSyncMsg = 'ออฟไลน์ — รอเชื่อมต่ออินเทอร์เน็ต';
+      updateKPlusIndicators();
+      return Promise.resolve();
+    }
+
+    ui.kplusSyncInFlight = true;
+    return KPlus.cloud.pullTransfers(cfg).then(function (rows) {
+      var newlyHandled = 0;
+      for (var i = rows.length - 1; i >= 0; i--) {
+        var r = handleDetectedTransfer(rows[i]);
+        if (r.action === 'matched' || r.action === 'pending') newlyHandled++;
+      }
+      ui.kplusLastSyncOk = true;
+      ui.kplusLastSyncMsg = 'ซิงค์ล่าสุด ' + formatKpTime(new Date().toISOString()) + (newlyHandled > 0 ? ' (พบยอดใหม่ ' + newlyHandled + ' รายการ)' : ' (ยังไม่มีรายการใหม่)');
+      if (manual && newlyHandled === 0) {
+        showToast('เช็คยอดจากคลาวด์แล้ว — ยังไม่มีรายการใหม่');
+      }
+    }).catch(function (err) {
+      ui.kplusLastSyncOk = false;
+      ui.kplusLastSyncMsg = 'ซิงค์ไม่สำเร็จ: ' + (err && err.message ? err.message : 'ตรวจสอบการตั้งค่า');
+      if (manual) showToast(ui.kplusLastSyncMsg, { error: true });
+    }).finally(function () {
+      ui.kplusSyncInFlight = false;
+      updateKPlusIndicators();
+      if (!$('modalKPlus').hidden) renderKPlusStatusBar();
+    });
+  }
+
+  function startCloudPoller() {
+    if (ui.kplusPollTimer) {
+      clearInterval(ui.kplusPollTimer);
+      ui.kplusPollTimer = null;
+    }
+    var cfg = getCloudSyncConfig();
+    if (cfg.enabled) {
+      pollCloudTransfers(false);
+      ui.kplusPollTimer = setInterval(function () {
+        pollCloudTransfers(false);
+      }, 5000);
+    }
+    updateKPlusIndicators();
+  }
+
+  function switchKPlusTab(tab) {
+    ui.activeKPlusTab = tab || 'inbox';
+    document.querySelectorAll('#kpTabs .kp-tab').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.kptab === ui.activeKPlusTab);
+    });
+    document.querySelectorAll('#modalKPlus .kp-panel').forEach(function (p) {
+      p.classList.toggle('active', p.id === 'kptab-' + ui.activeKPlusTab);
+    });
+    if (ui.activeKPlusTab === 'guide') {
+      renderAndroidRawLog();
+    }
+  }
+
+  function renderKPlusStatusBar() {
+    var bridge = getAndroidBridge();
+    if (bridge) {
+      var permOk = false;
+      try { permOk = typeof bridge.isNotificationAccessEnabled === 'function' && bridge.isNotificationAccessEnabled(); } catch (e) { permOk = false; }
+      $('kpAndroidPermDot').className = 'kp-dot ' + (permOk ? 'is-live' : 'is-warn');
+      $('kpAndroidPermText').textContent = permOk
+        ? 'สิทธิ์อ่านแจ้งเตือน K PLUS: เปิดอยู่พร้อมใช้งาน'
+        : 'สิทธิ์อ่านแจ้งเตือน K PLUS: ยังไม่ได้เปิด';
+      $('btnKpOpenNotifPerm').textContent = permOk ? 'ตั้งค่าสิทธิ์' : 'เปิดสิทธิ์ตอนนี้';
+    }
+
+    var cfg = getCloudSyncConfig();
+    var dot = $('kpCloudDot');
+    var txt = $('kpCloudPillText');
+    var btnNow = $('btnKpSyncNow');
+    if (cfg.enabled) {
+      btnNow.hidden = false;
+      if (ui.kplusLastSyncOk === false) {
+        dot.className = 'kp-dot is-err';
+        txt.textContent = ui.kplusLastSyncMsg || 'ซิงค์ขึ้นเว็บ: เชื่อมต่อขัดข้อง';
+      } else {
+        dot.className = 'kp-dot is-live';
+        txt.textContent = 'ซิงค์ขึ้นเว็บ: เปิดอยู่ (ห้อง ' + cfg.roomCode + ')' + (ui.kplusLastSyncMsg ? ' • ' + ui.kplusLastSyncMsg : '');
+      }
+    } else {
+      btnNow.hidden = true;
+      dot.className = 'kp-dot';
+      txt.textContent = 'ซิงค์ขึ้นเว็บ: ปิดอยู่ (ทำงานเฉพาะในเครื่องนี้)';
+    }
+
+    if (bridge && typeof bridge.getLastCloudStatus === 'function') {
+      try {
+        var st = JSON.parse(bridge.getLastCloudStatus() || '{}');
+        if (st && st.at) {
+          $('kpAndroidCloudStatus').textContent = 'การส่งยอดจากมือถือล่าสุด (' + formatKpTime(st.at) + '): ' + (st.ok ? '✓ ' : '✗ ') + (st.message || '');
+        } else {
+          $('kpAndroidCloudStatus').textContent = '';
+        }
+      } catch (e) {
+        $('kpAndroidCloudStatus').textContent = '';
+      }
+    }
+  }
+
+  function buildAllUnpaidOptions(cands) {
+    var seen = new Set();
+    var html = [];
+    function pushGroup(label, items) {
+      var opts = [];
+      items.forEach(function (it) {
+        var key = it.listId + '::' + it.memberId;
+        if (seen.has(key)) return;
+        seen.add(key);
+        opts.push(
+          '<option value="' + Store.escapeHtml(key) + '">' +
+          Store.escapeHtml(it.memberName) + ' (' + Store.escapeHtml(it.listTitle) + ' — ค้าง ' +
+          Store.escapeHtml(Store.formatMoney(it.remaining, { alwaysDecimals: true })) + ')</option>'
+        );
+      });
+      if (opts.length > 0) {
+        html.push('<optgroup label="' + Store.escapeHtml(label) + '">' + opts.join('') + '</optgroup>');
+      }
+    }
+
+    pushGroup('ตรงยอดค้างพอดี', cands.exact || []);
+    pushGroup('ยอดใกล้เคียง', cands.near || []);
+
+    var others = [];
+    (state.lists || []).forEach(function (list) {
+      if (!list || list.archived) return;
+      (list.members || []).forEach(function (m) {
+        var t = Store.computeMemberTotals(m);
+        if (t.remaining > 0) {
+          others.push({ listId: list.id, listTitle: list.title, memberId: m.id, memberName: m.name, remaining: t.remaining });
+        }
+      });
+    });
+    pushGroup('รายชื่ออื่นที่ยังค้าง', others);
+    return html.join('');
+  }
+
+  function renderKPlusInbox() {
+    var list = getActiveList();
+    if (list) {
+      var unpaidCnt = 0;
+      list.members.forEach(function (m) {
+        if (!Store.isPaidStatus(Store.computeMemberTotals(m).status)) unpaidCnt++;
+      });
+      $('kpSatangListHint').textContent = 'รายการปัจจุบัน: "' + list.title + '" (ยังไม่ครบ ' + unpaidCnt + ' คน)';
+      $('btnKpAssignSatang').disabled = unpaidCnt === 0;
+      $('btnKpClearSatang').disabled = unpaidCnt === 0;
+    } else {
+      $('kpSatangListHint').textContent = 'ยังไม่ได้เลือกรายการ';
+      $('btnKpAssignSatang').disabled = true;
+      $('btnKpClearSatang').disabled = true;
+    }
+
+    var log = KPlus.ensureTransferLog(state);
+    $('btnKpClearLog').disabled = log.length === 0;
+    var box = $('kpInboxList');
+    if (log.length === 0) {
+      box.innerHTML = '<div class="kp-inbox-empty">ยังไม่มีรายการเงินเข้าที่ตรวจพบ — ลองกด "เติมตัวอย่างจากคนยังไม่จ่าย" แล้วกด "จำลองเงินเข้า" ด้านบนได้เลย</div>';
+      return;
+    }
+
+    box.innerHTML = log.map(function (rec) {
+      var cls = rec.status === 'matched' ? 'is-matched' : (rec.status === 'ignored' ? 'is-ignored' : 'is-pending');
+      var body = '';
+      if (rec.status === 'matched') {
+        body = '<div class="kp-inbox-matched">✓ ตัดยอดให้ "' + Store.escapeHtml(rec.matchedMemberName) + '" (' + Store.escapeHtml(rec.matchedListTitle) + ') แล้ว</div>';
+      } else if (rec.status === 'ignored') {
+        body = '<div class="kp-inbox-meta">ข้ามรายการนี้แล้ว</div>';
+      } else {
+        var cands = KPlus.findMatchCandidates(state, rec.amount);
+        var optHtml = buildAllUnpaidOptions(cands);
+        body =
+          '<div class="kp-inbox-reason">' + Store.escapeHtml(rec.reason || 'รอเลือกจับคู่') + '</div>' +
+          (optHtml
+            ? '<div class="kp-assign-row">' +
+                '<select class="kp-cand-select" data-event-id="' + Store.escapeHtml(rec.eventId) + '">' + optHtml + '</select>' +
+                '<button type="button" class="btn btn-primary btn-xs" data-kp-action="assign" data-event-id="' + Store.escapeHtml(rec.eventId) + '">จับคู่ตัดยอด</button>' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-kp-action="ignore" data-event-id="' + Store.escapeHtml(rec.eventId) + '">ข้าม</button>' +
+              '</div>'
+            : '<div class="kp-assign-row">' +
+                '<span class="hint">ไม่มีคนค้างชำระในทุกรายการ</span>' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-kp-action="ignore" data-event-id="' + Store.escapeHtml(rec.eventId) + '">ข้าม</button>' +
+              '</div>');
+      }
+
+      return (
+        '<div class="kp-inbox-item ' + cls + '">' +
+          '<div class="kp-inbox-top">' +
+            '<span class="kp-inbox-amt">+' + Store.escapeHtml(Store.formatMoney(rec.amount, { alwaysDecimals: true })) + '</span>' +
+            '<div class="kp-inbox-meta">' +
+              '<span class="kp-src-tag">' + Store.escapeHtml(KPlus.formatSourceLabel(rec.source)) + '</span>' +
+              '<span>' + Store.escapeHtml(formatKpTime(rec.receivedAt)) + '</span>' +
+            '</div>' +
+          '</div>' +
+          (rec.rawText ? '<div class="kp-inbox-raw">' + Store.escapeHtml(rec.rawText) + '</div>' : '') +
+          body +
+        '</div>'
+      );
+    }).join('');
+  }
+
+  function renderAndroidRawLog() {
+    var bridge = getAndroidBridge();
+    var el = $('kpRawLogList');
+    if (!el) return;
+    if (!bridge || typeof bridge.getRecentNotificationLog !== 'function') {
+      el.innerHTML = '';
+      return;
+    }
+    try {
+      var rows = JSON.parse(bridge.getRecentNotificationLog() || '[]');
+      if (!Array.isArray(rows) || rows.length === 0) {
+        el.innerHTML = '<div class="kp-inbox-empty">ยังไม่พบแจ้งเตือนจาก K PLUS บนเครื่องนี้ (เมื่อมีเงินเข้าจะแสดงที่นี่)</div>';
+        return;
+      }
+      el.innerHTML = rows.map(function (r) {
+        return (
+          '<div class="kp-raw-item ' + (r.accepted ? 'accepted' : '') + '">' +
+            '<div class="kp-raw-meta">' +
+              '<span>' + Store.escapeHtml((r.source || 'kplus').toUpperCase()) + ' • ' + (r.accepted ? 'จับยอดเงินเข้าสำเร็จ' : 'ข้าม (ไม่ใช่ยอดเงินเข้า)') + '</span>' +
+              '<span>' + Store.escapeHtml(formatKpTime(r.at)) + '</span>' +
+            '</div>' +
+            '<div><strong>' + Store.escapeHtml(r.title || '') + '</strong> ' + Store.escapeHtml(r.body || '') + '</div>' +
+          '</div>'
+        );
+      }).join('');
+    } catch (e) {
+      el.innerHTML = '<div class="kp-inbox-empty">ไม่สามารถอ่านบันทึกแจ้งเตือนได้</div>';
+    }
+  }
+
+  function populateKPlusCloudForm() {
+    var cfg = getCloudSyncConfig();
+    $('fKpCloudEnabled').checked = Boolean(cfg.enabled);
+    $('fKpSupabaseUrl').value = cfg.supabaseUrl || '';
+    $('fKpAnonKey').value = cfg.anonKey || '';
+    $('fKpRoomCode').value = cfg.roomCode || '';
+    $('fKpSyncSecret').value = cfg.syncSecret || '';
+    $('kpCloudStatusMsg').textContent = '';
+    $('kpCloudStatusMsg').className = 'upd-status';
+    $('kpBundleBox').hidden = true;
+    $('fKpBundleInput').value = '';
+  }
+
+  function readKPlusCloudForm() {
+    return {
+      enabled: $('fKpCloudEnabled').checked,
+      supabaseUrl: $('fKpSupabaseUrl').value.trim(),
+      anonKey: $('fKpAnonKey').value.trim(),
+      roomCode: $('fKpRoomCode').value.trim(),
+      syncSecret: $('fKpSyncSecret').value.trim()
+    };
+  }
+
+  function prefillKPlusSimulator() {
+    var list = getActiveList();
+    var targetAmt = 350.01;
+    var targetName = 'นายสมชาย';
+    if (list) {
+      for (var i = 0; i < list.members.length; i++) {
+        var m = list.members[i];
+        var t = Store.computeMemberTotals(m);
+        if (t.remaining > 0) {
+          targetAmt = t.remaining;
+          targetName = m.name;
+          break;
+        }
+      }
+    }
+    $('fKpSimText').value = 'เงินเข้าบัญชี xxx-x-x1234-x จำนวน ' + targetAmt.toFixed(2) + ' บาท จาก ' + targetName;
+  }
+
+  function renderKPlusModal() {
+    if (!KPlus) return;
+    renderKPlusStatusBar();
+    renderKPlusInbox();
+    if ($('kpSqlPre') && !$('kpSqlPre').textContent) {
+      $('kpSqlPre').textContent = KPlus.SUPABASE_SETUP_SQL;
+    }
+    if (ui.activeKPlusTab === 'guide') {
+      renderAndroidRawLog();
+    }
+    updateKPlusIndicators();
+  }
+
+  function openKPlusModal(initialTab) {
+    if (!KPlus) return;
+    drainAndroidPendingTransfers();
+    populateKPlusCloudForm();
+    if (!$('fKpSimText').value.trim()) prefillKPlusSimulator();
+    switchKPlusTab(initialTab || ui.activeKPlusTab || 'inbox');
+    renderKPlusModal();
+    closeMobileSidebar();
+    openModal('modalKPlus');
+  }
+
+  function encodeSyncBundle(cfg) {
+    var json = JSON.stringify({
+      hankunSync: 1,
+      supabaseUrl: cfg.supabaseUrl,
+      anonKey: cfg.anonKey,
+      roomCode: cfg.roomCode,
+      syncSecret: cfg.syncSecret,
+      enabled: true
+    });
+    return 'HANKUN-SYNC:' + btoa(unescape(encodeURIComponent(json)));
+  }
+
+  function decodeSyncBundle(raw) {
+    var s = String(raw || '').trim();
+    if (!s) throw new Error('กรุณาวางโค้ดชุดตั้งค่าก่อน');
+    if (s.indexOf('HANKUN-SYNC:') === 0) {
+      var b64 = s.slice('HANKUN-SYNC:'.length).trim();
+      s = decodeURIComponent(escape(atob(b64)));
+    }
+    var obj = JSON.parse(s);
+    if (!obj || typeof obj !== 'object') throw new Error('รูปแบบโค้ดไม่ถูกต้อง');
+    var v = KPlus.validateCloudConfig({
+      enabled: true,
+      supabaseUrl: obj.supabaseUrl,
+      anonKey: obj.anonKey,
+      roomCode: obj.roomCode,
+      syncSecret: obj.syncSecret
+    });
+    if (!v.valid) throw new Error(v.reason);
+    return v.config;
+  }
+
   // ---- Event Wiring ----
 
   function bindEvents() {
@@ -2368,6 +2829,8 @@
 
     $('btnNewList').addEventListener('click', openNewListModal);
     $('btnOpenCrossDebt').addEventListener('click', function () { openCrossDebtModal('all'); });
+    $('btnOpenKPlus').addEventListener('click', function () { openKPlusModal('inbox'); });
+    $('btnSidebarKPlus').addEventListener('click', function () { openKPlusModal('inbox'); });
     $('btnBannerFilterPartial').addEventListener('click', function () {
       ui.memberFilter = ui.memberFilter === 'partial' ? 'all' : 'partial';
       renderWorkspace();
@@ -2986,6 +3449,299 @@
       downloadBlob(csv, 'สรุปคนค้าง_จ่ายไม่ครบ_หารกัน_' + Store.todayIso() + '.csv', 'text/csv;charset=utf-8;', 'ส่งออก CSV ยอดค้างรวมเรียบร้อยแล้ว');
     });
 
+    // K PLUS Auto-Detection & Free Supabase Sync events
+    document.querySelectorAll('#kpTabs .kp-tab').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        switchKPlusTab(btn.dataset.kptab);
+      });
+    });
+
+    $('btnKpOpenNotifPerm').addEventListener('click', function () {
+      var bridge = getAndroidBridge();
+      if (bridge && typeof bridge.openNotificationAccessSettings === 'function') {
+        bridge.openNotificationAccessSettings();
+      }
+    });
+
+    $('btnKpSyncNow').addEventListener('click', function () {
+      pollCloudTransfers(true);
+    });
+
+    $('btnKpAssignSatang').addEventListener('click', function () {
+      var list = getActiveList();
+      if (!list || !KPlus) return;
+      var snap = snapshotState();
+      var res = KPlus.assignUniqueSatang(list, state.lists, { crossListUnique: true });
+      if (res.changed === 0) {
+        showToast('ทุกคนที่ยังไม่จ่ายมีเศษสตางค์ไม่ซ้ำกันอยู่แล้ว');
+        return;
+      }
+      persist(true);
+      renderAll();
+      renderKPlusModal();
+      prefillKPlusSimulator();
+      showToast('ใส่เศษสตางค์ระบุตัวตนให้ ' + res.changed + ' คนแล้ว (QR อัปเดตอัตโนมัติ)', {
+        onUndo: function () { restoreSnapshot(snap); if (!$('modalKPlus').hidden) renderKPlusModal(); }
+      });
+    });
+
+    $('btnKpClearSatang').addEventListener('click', function () {
+      var list = getActiveList();
+      if (!list || !KPlus) return;
+      var snap = snapshotState();
+      var changed = KPlus.clearUniqueSatang(list);
+      if (changed === 0) {
+        showToast('ไม่มีเศษสตางค์ให้ล้างในรายการนี้');
+        return;
+      }
+      persist(true);
+      renderAll();
+      renderKPlusModal();
+      prefillKPlusSimulator();
+      showToast('ล้างเศษสตางค์กลับเป็นจำนวนเต็ม ' + changed + ' คนแล้ว', {
+        onUndo: function () { restoreSnapshot(snap); if (!$('modalKPlus').hidden) renderKPlusModal(); }
+      });
+    });
+
+    $('btnKpSimPrefill').addEventListener('click', prefillKPlusSimulator);
+
+    $('btnKpSimRun').addEventListener('click', function () {
+      if (!KPlus) return;
+      var txt = $('fKpSimText').value.trim();
+      var parsed = KPlus.parseKPlusNotification('K PLUS', txt, 'kplus-sim', Date.now());
+      if (!parsed.matched) {
+        showToast(parsed.reason || 'ข้อความไม่ตรงรูปแบบแจ้งเตือนเงินเข้า K PLUS', { error: true });
+        return;
+      }
+      parsed.eventId = parsed.eventId + '_' + Math.random().toString(36).slice(2, 6);
+      handleDetectedTransfer(parsed, { withUndo: true });
+    });
+
+    $('btnKpClearLog').addEventListener('click', function () {
+      var log = KPlus.ensureTransferLog(state);
+      if (log.length === 0) return;
+      var snap = snapshotState();
+      state.incomingTransfers = [];
+      persist(false);
+      renderAll();
+      renderKPlusModal();
+      showToast('ล้างประวัติรายการเงินเข้าในกล่องนี้แล้ว', {
+        onUndo: function () { restoreSnapshot(snap); if (!$('modalKPlus').hidden) renderKPlusModal(); }
+      });
+    });
+
+    $('kpInboxList').addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-kp-action]');
+      if (!btn || !KPlus) return;
+      var action = btn.dataset.kpAction;
+      var eventId = btn.dataset.eventId;
+      if (action === 'ignore') {
+        var snapIg = snapshotState();
+        var log = KPlus.ensureTransferLog(state);
+        for (var i = 0; i < log.length; i++) {
+          if (log[i].eventId === eventId) { log[i].status = 'ignored'; break; }
+        }
+        persist(false);
+        renderAll();
+        renderKPlusModal();
+        showToast('ข้ามรายการนี้แล้ว', {
+          onUndo: function () { restoreSnapshot(snapIg); if (!$('modalKPlus').hidden) renderKPlusModal(); }
+        });
+      } else if (action === 'assign') {
+        var itemEl = btn.closest('.kp-inbox-item');
+        var sel = itemEl && itemEl.querySelector('.kp-cand-select');
+        var val = sel ? sel.value : '';
+        var parts = val.split('::');
+        if (parts.length !== 2) {
+          showToast('กรุณาเลือกรายชื่อที่ต้องการจับคู่', { error: true });
+          return;
+        }
+        var snapAs = snapshotState();
+        var res = KPlus.assignPendingTransfer(state, eventId, parts[0], parts[1]);
+        if (!res.ok) {
+          showToast(res.error || 'จับคู่ไม่สำเร็จ', { error: true });
+          return;
+        }
+        persist(false);
+        renderAll();
+        renderKPlusModal();
+        showToast('จับคู่ตัดยอด ' + Store.formatMoney(res.record.amount) + ' ให้ "' + res.record.matchedMemberName + '" แล้ว', {
+          onUndo: function () { restoreSnapshot(snapAs); if (!$('modalKPlus').hidden) renderKPlusModal(); }
+        });
+      }
+    });
+
+    $('btnKpToggleKey').addEventListener('click', function () {
+      var inp = $('fKpAnonKey');
+      var showing = inp.type === 'text';
+      inp.type = showing ? 'password' : 'text';
+      $('btnKpToggleKey').textContent = showing ? 'แสดง' : 'ซ่อน';
+    });
+
+    $('btnKpGenRoom').addEventListener('click', function () {
+      var rand = function (len) {
+        var chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+        var out = '';
+        for (var i = 0; i < len; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+        return out;
+      };
+      $('fKpRoomCode').value = 'hk-' + rand(6);
+      if (!$('fKpSyncSecret').value.trim()) {
+        $('fKpSyncSecret').value = rand(12);
+      }
+    });
+
+    $('btnKpTestCloud').addEventListener('click', function () {
+      var cfg = readKPlusCloudForm();
+      var stEl = $('kpCloudStatusMsg');
+      stEl.textContent = 'กำลังทดสอบการเชื่อมต่อ Supabase...';
+      stEl.className = 'upd-status';
+      KPlus.cloud.testConnection(cfg).then(function () {
+        stEl.textContent = '✓ เชื่อมต่อ Supabase สำเร็จ! พร้อมใช้งานซิงค์อัตโนมัติ';
+        stEl.className = 'upd-status is-ok';
+      }).catch(function (err) {
+        stEl.textContent = '✗ ' + (err && err.message ? err.message : 'เชื่อมต่อไม่สำเร็จ');
+        stEl.className = 'upd-status is-warn';
+      });
+    });
+
+    $('formKpCloud').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var formCfg = readKPlusCloudForm();
+      var stEl = $('kpCloudStatusMsg');
+      if (formCfg.enabled) {
+        var v = KPlus.validateCloudConfig(formCfg);
+        if (!v.valid) {
+          stEl.textContent = '✗ ' + v.reason;
+          stEl.className = 'upd-status is-warn';
+          return;
+        }
+        state.settings.cloudSync = v.config;
+      } else {
+        state.settings.cloudSync = {
+          enabled: false,
+          supabaseUrl: formCfg.supabaseUrl,
+          anonKey: formCfg.anonKey,
+          roomCode: formCfg.roomCode,
+          syncSecret: formCfg.syncSecret
+        };
+      }
+      persist(false);
+      syncCloudConfigToAndroid();
+      startCloudPoller();
+      renderKPlusStatusBar();
+      stEl.textContent = formCfg.enabled
+        ? '✓ บันทึกและเปิดซิงค์ขึ้นเว็บอัตโนมัติแล้ว (เช็คยอดทุก 5 วินาที)'
+        : 'บันทึกแล้ว (ปิดการซิงค์ขึ้นเว็บ)';
+      stEl.className = 'upd-status is-ok';
+      showToast(formCfg.enabled ? 'เปิดซิงค์ยอดเงินเข้า K PLUS ขึ้นเว็บแล้ว' : 'ปิดการซิงค์ขึ้นเว็บแล้ว');
+    });
+
+    $('btnKpCopyBundle').addEventListener('click', function () {
+      var formCfg = readKPlusCloudForm();
+      var v = KPlus.validateCloudConfig(formCfg);
+      if (!v.valid) {
+        showToast('กรุณากรอกค่าเชื่อมต่อให้ครบก่อนคัดลอก: ' + v.reason, { error: true });
+        return;
+      }
+      var code = encodeSyncBundle(v.config);
+      copyText(code).then(function () {
+        showToast('คัดลอกชุดตั้งค่าแล้ว — ส่งเข้า LINE เพื่อวางในอีกเครื่องได้เลย');
+      });
+    });
+
+    $('btnKpTogglePaste').addEventListener('click', function () {
+      $('kpBundleBox').hidden = !$('kpBundleBox').hidden;
+      if (!$('kpBundleBox').hidden) $('fKpBundleInput').focus();
+    });
+
+    $('btnKpCancelBundle').addEventListener('click', function () {
+      $('kpBundleBox').hidden = true;
+      $('fKpBundleInput').value = '';
+    });
+
+    $('btnKpApplyBundle').addEventListener('click', function () {
+      try {
+        var parsed = decodeSyncBundle($('fKpBundleInput').value);
+        state.settings.cloudSync = parsed;
+        persist(false);
+        syncCloudConfigToAndroid();
+        populateKPlusCloudForm();
+        startCloudPoller();
+        renderKPlusStatusBar();
+        showToast('นำเข้าชุดตั้งค่าและเปิดซิงค์อัตโนมัติเรียบร้อยแล้ว!');
+      } catch (err) {
+        showToast(err && err.message ? err.message : 'โค้ดตั้งค่าไม่ถูกต้อง', { error: true });
+      }
+    });
+
+    $('btnKpPushRoom').addEventListener('click', function () {
+      var cfg = readKPlusCloudForm();
+      var stEl = $('kpCloudStatusMsg');
+      stEl.textContent = 'กำลังส่งรายชื่อทั้งหมดขึ้นคลาวด์...';
+      stEl.className = 'upd-status';
+      KPlus.cloud.pushRoomState(cfg, state).then(function () {
+        stEl.textContent = '✓ ส่งรายชื่อทั้งหมดขึ้นคลาวด์แล้ว (' + formatKpTime(new Date().toISOString()) + ')';
+        stEl.className = 'upd-status is-ok';
+        showToast('ส่งรายชื่อทั้งหมดขึ้นคลาวด์แล้ว');
+      }).catch(function (err) {
+        stEl.textContent = '✗ ส่งขึ้นคลาวด์ไม่สำเร็จ: ' + (err && err.message ? err.message : '');
+        stEl.className = 'upd-status is-warn';
+        showToast('ส่งขึ้นคลาวด์ไม่สำเร็จ', { error: true });
+      });
+    });
+
+    $('btnKpPullRoom').addEventListener('click', function () {
+      var cfg = readKPlusCloudForm();
+      var v = KPlus.validateCloudConfig(cfg);
+      if (!v.valid) {
+        showToast(v.reason, { error: true });
+        return;
+      }
+      openConfirm({
+        title: 'ดึงรายชื่อทั้งหมดจากคลาวด์?',
+        message: 'รายการและยอดชำระในเครื่องนี้จะถูกอัปเดตให้ตรงกับห้อง "' + v.config.roomCode + '" บนคลาวด์ (การตั้งค่าคลาวด์ในเครื่องจะยังคงอยู่ และกด Undo ได้)',
+        okText: 'ดึงข้อมูล',
+        danger: false
+      }).then(function (ok) {
+        if (!ok) return;
+        KPlus.cloud.pullRoomState(v.config).then(function (res) {
+          if (!res || !res.state) {
+            showToast('ยังไม่พบข้อมูลรายชื่อในห้อง "' + v.config.roomCode + '" (กดส่งจากอีกเครื่องก่อน)', { error: true });
+            return;
+          }
+          var snap = snapshotState();
+          var keepCloud = JSON.parse(JSON.stringify(getCloudSyncConfig()));
+          var incoming = Store.sanitizeState(res.state);
+          incoming.settings.cloudSync = keepCloud;
+          state = incoming;
+          persist(false);
+          renderAll();
+          renderKPlusModal();
+          showToast('ดึงรายชื่อจากคลาวด์สำเร็จแล้ว', {
+            onUndo: function () { restoreSnapshot(snap); if (!$('modalKPlus').hidden) renderKPlusModal(); }
+          });
+        }).catch(function (err) {
+          showToast('ดึงข้อมูลไม่สำเร็จ: ' + (err && err.message ? err.message : ''), { error: true });
+        });
+      });
+    });
+
+    $('btnKpCopySql').addEventListener('click', function () {
+      if (!KPlus) return;
+      copyText(KPlus.SUPABASE_SETUP_SQL).then(function () {
+        showToast('คัดลอก SQL แล้ว — วางใน Supabase SQL Editor แล้วกด Run ได้เลย');
+      });
+    });
+
+    $('btnKpRefreshLog').addEventListener('click', renderAndroidRawLog);
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && getCloudSyncConfig().enabled) {
+        pollCloudTransfers(false);
+      }
+    });
+
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
         if (!$('modalConfirm').hidden && ui.confirmResolver) {
@@ -3044,6 +3800,27 @@
   };
   window.__kepkrobHandleBack = window.__hankunHandleBack;
 
+  // Expose native Android K PLUS live transfer & resume hooks
+  window.__hankunOnNativeTransfer = function (rawJson) {
+    try {
+      var ev = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+      if (!ev || !ev.eventId) return;
+      handleDetectedTransfer(ev);
+      var bridge = getAndroidBridge();
+      if (bridge && typeof bridge.ackTransfer === 'function') {
+        bridge.ackTransfer(ev.eventId);
+      }
+    } catch (e) { /* ignore */ }
+  };
+
+  window.__hankunOnAndroidResume = function () {
+    drainAndroidPendingTransfers();
+    updateKPlusIndicators();
+    if ($('modalKPlus') && !$('modalKPlus').hidden) {
+      renderKPlusModal();
+    }
+  };
+
   // ---- Init ----
   if (getAndroidBridge()) {
     document.body.classList.add('is-android');
@@ -3052,4 +3829,7 @@
   applyTheme(state.settings.theme);
   bindEvents();
   renderAll();
+  syncCloudConfigToAndroid();
+  drainAndroidPendingTransfers();
+  startCloudPoller();
 })();

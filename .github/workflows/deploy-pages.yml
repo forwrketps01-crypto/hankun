@@ -37,7 +37,7 @@ jobs:
 
       - name: R7 - JavaScript syntax check
         run: |
-          node -e "const fs=require('fs'), vm=require('vm'); for (const f of ['js/qrcode.js','js/promptpay.js','js/storage.js','js/app.js','js/version.js','js/pwa.js','sw.js']) new vm.Script(fs.readFileSync(f,'utf8'), {filename:f}); console.log('[OK] R7: Syntax check passed');"
+          node -e "const fs=require('fs'), vm=require('vm'); for (const f of ['js/qrcode.js','js/promptpay.js','js/storage.js','js/kplus-sync.js','js/app.js','js/version.js','js/pwa.js','sw.js']) new vm.Script(fs.readFileSync(f,'utf8'), {filename:f}); console.log('[OK] R7: Syntax check passed');"
 
   release:
     needs: check-rules

@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="styles.css">
 
   <!-- PWA & Security (R5/R6) -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://api.github.com https://raw.githubusercontent.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://api.github.com https://raw.githubusercontent.com https://*.supabase.co; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="description" content="หารกัน (HanKun) — เช็คลิสต์คนจ่ายเงิน หารค่าใช้จ่าย สร้าง QR พร้อมเพย์ และเก็บสลิป ข้อมูลเก็บในเครื่องของคุณเท่านั้น">
   <meta name="theme-color" content="#0d7a5f">
@@ -58,6 +58,7 @@
     <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
     <symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
   </svg>
 
   <div class="app-shell">
@@ -95,6 +96,12 @@
           <svg class="ic"><use href="#i-alert"/></svg>
           <span>รวมคนค้าง / จ่ายไม่ครบ</span>
           <span id="crossDebtBadge" class="debt-pill tabular" hidden>0</span>
+        </button>
+        <button type="button" id="btnSidebarKPlus" class="btn btn-kplus-soft btn-sm btn-block">
+          <span id="kplusSidebarDot" class="kp-dot" aria-hidden="true"></span>
+          <svg class="ic"><use href="#i-zap"/></svg>
+          <span>K PLUS อัตโนมัติ</span>
+          <span id="kplusSidebarBadge" class="kp-badge tabular" hidden>0</span>
         </button>
       </div>
 
@@ -217,6 +224,12 @@
               <div class="list-meta-row" id="listMetaRow"></div>
             </div>
             <div class="list-header-actions">
+              <button type="button" id="btnOpenKPlus" class="btn btn-kplus" title="ตรวจจับเงินเข้า K PLUS อัตโนมัติ, ใส่เศษสตางค์ และซิงค์ขึ้นเว็บฟรี">
+                <span id="kplusStatusDot" class="kp-dot" aria-hidden="true"></span>
+                <svg class="ic"><use href="#i-zap"/></svg>
+                <span>K PLUS อัตโนมัติ</span>
+                <span id="kplusPendingBadge" class="kp-badge tabular" hidden>0</span>
+              </button>
               <button type="button" id="btnListQr" class="btn btn-promptpay">
                 <svg class="ic"><use href="#i-qr"/></svg>
                 <span>QR พร้อมเพย์</span>
@@ -1168,6 +1181,194 @@
     </div>
   </div>
 
+  <!-- 15. K PLUS Auto-Detection & Free Web Sync Modal -->
+  <div class="modal-backdrop" id="modalKPlus" hidden role="dialog" aria-modal="true" aria-labelledby="modalKPlusTitle">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 id="modalKPlusTitle">ตรวจจับเงินเข้า K PLUS อัตโนมัติ (ฟรี 100%)</h3>
+          <span class="hint">รหัสเศษสตางค์ระบุตัวตน • ดักแจ้งเตือน K PLUS บน Android • ซิงค์ขึ้นเว็บเรียลไทม์ฟรี</span>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close="modalKPlus" aria-label="ปิด"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div id="kpStatusBar" class="kp-status-bar">
+          <div class="kp-status-pills">
+            <div class="kp-pill android-only" id="kpAndroidPermPill">
+              <span class="kp-dot" id="kpAndroidPermDot"></span>
+              <span id="kpAndroidPermText">กำลังตรวจสอบสิทธิ์แจ้งเตือน...</span>
+              <button type="button" id="btnKpOpenNotifPerm" class="btn btn-secondary btn-xs">เปิดสิทธิ์</button>
+            </div>
+            <div class="kp-pill" id="kpCloudPill">
+              <span class="kp-dot" id="kpCloudDot"></span>
+              <span id="kpCloudPillText">ซิงค์ขึ้นเว็บ: ปิดอยู่</span>
+            </div>
+          </div>
+          <button type="button" id="btnKpSyncNow" class="btn btn-secondary btn-sm" hidden>
+            <svg class="ic"><use href="#i-refresh"/></svg>
+            เช็คยอดตอนนี้
+          </button>
+        </div>
+
+        <div class="modal-tabs" id="kpTabs" role="tablist">
+          <button type="button" class="kp-tab active" data-kptab="inbox">กล่องยอดเข้า (<span id="kpTabPendingCnt">0</span>)</button>
+          <button type="button" class="kp-tab" data-kptab="cloud">ซิงค์ขึ้นเว็บฟรี</button>
+          <button type="button" class="kp-tab" data-kptab="guide">คู่มือตั้งค่า (3 นาที)</button>
+        </div>
+
+        <!-- Tab 1: Inbox, Satang & Simulator -->
+        <div class="kp-panel active" id="kptab-inbox">
+          <div class="kp-card">
+            <div class="kp-card-head">
+              <strong>1. รหัสเศษสตางค์ระบุตัวตน (.01, .02, .03...)</strong>
+              <span id="kpSatangListHint" class="hint"></span>
+            </div>
+            <p class="kp-desc">เติมเศษสตางค์ไม่ซ้ำกันให้คนยังไม่จ่าย เพื่อให้ K PLUS ตัดยอดถูกคนทันที 100% โดยไม่สับสนแม้ยอดตั้งต้นเท่ากัน (QR พร้อมเพย์ของแต่ละคนจะอัปเดตอัตโนมัติ)</p>
+            <div class="kp-actions-row">
+              <button type="button" id="btnKpAssignSatang" class="btn btn-primary btn-sm">
+                <svg class="ic"><use href="#i-zap"/></svg>
+                ใส่เศษสตางค์ให้รายการนี้ (.01, .02...)
+              </button>
+              <button type="button" id="btnKpClearSatang" class="btn btn-secondary btn-sm">
+                ล้างเศษสตางค์กลับเป็นจำนวนเต็ม
+              </button>
+            </div>
+          </div>
+
+          <div class="kp-card">
+            <div class="kp-card-head">
+              <strong>2. ทดสอบรับข้อความแจ้งเตือน K PLUS (จำลองยอดเข้า)</strong>
+              <button type="button" id="btnKpSimPrefill" class="btn btn-ghost btn-xs">เติมตัวอย่างจากคนยังไม่จ่าย</button>
+            </div>
+            <div class="kp-sim-row">
+              <input type="text" id="fKpSimText" placeholder="เช่น เงินเข้าบัญชี xxx-x-x1234-x จำนวน 350.01 บาท จาก นายสมชาย" autocomplete="off">
+              <button type="button" id="btnKpSimRun" class="btn btn-kplus btn-sm">จำลองเงินเข้า</button>
+            </div>
+            <span class="hint">ลองกดทดสอบได้ทันที ไม่กระทบข้อมูลจริงบนคลาวด์ และกดยกเลิก (Undo) ได้ทุกครั้ง</span>
+          </div>
+
+          <div class="kp-card">
+            <div class="kp-card-head">
+              <strong>3. รายการเงินเข้าที่ตรวจพบ</strong>
+              <button type="button" id="btnKpClearLog" class="btn btn-ghost btn-xs">ล้างประวัติ</button>
+            </div>
+            <div id="kpInboxList" class="kp-inbox-list"></div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Free Supabase Cloud Sync -->
+        <div class="kp-panel" id="kptab-cloud">
+          <div class="kp-card">
+            <p class="kp-desc">เชื่อมต่อฐานข้อมูล <strong>Supabase (แพ็กเกจฟรี 0 บาท)</strong> ของคุณเอง เพื่อให้แอป Android บนมือถือส่งยอดเงินเข้า K PLUS ขึ้นเว็บนี้อัตโนมัติภายใน ~5 วินาที (ระบบจะไม่ส่งข้อมูลใดๆ ออกนอกเครื่องหากไม่เปิดใช้งาน)</p>
+            <form id="formKpCloud" class="kp-cloud-form">
+              <label class="toggle-inline kp-enable-toggle">
+                <input type="checkbox" id="fKpCloudEnabled">
+                <span><strong>เปิดใช้งานซิงค์ยอดเงินเข้า K PLUS ขึ้นเว็บอัตโนมัติ</strong></span>
+              </label>
+              <div class="field">
+                <label for="fKpSupabaseUrl">Supabase Project URL</label>
+                <input type="url" id="fKpSupabaseUrl" placeholder="https://xxxxxxxxxxxx.supabase.co" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="fKpAnonKey">Supabase Anon Key (Publishable Key)</label>
+                <div class="kp-input-with-btn">
+                  <input type="password" id="fKpAnonKey" placeholder="eyJhbGciOiJIUzI1NiIs..." autocomplete="off">
+                  <button type="button" id="btnKpToggleKey" class="btn btn-ghost btn-sm">แสดง</button>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="fKpRoomCode">รหัสห้อง (Room Code)</label>
+                  <div class="kp-input-with-btn">
+                    <input type="text" id="fKpRoomCode" placeholder="เช่น hankun-room1" autocomplete="off">
+                    <button type="button" id="btnKpGenRoom" class="btn btn-ghost btn-sm">สุ่ม</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="fKpSyncSecret">รหัสลับซิงค์ (Sync Secret)</label>
+                  <input type="text" id="fKpSyncSecret" placeholder="อย่างน้อย 6 ตัวอักษร" autocomplete="off">
+                </div>
+              </div>
+              <div id="kpCloudStatusMsg" class="upd-status"></div>
+              <div id="kpAndroidCloudStatus" class="hint android-only"></div>
+              <div class="kp-actions-row">
+                <button type="button" id="btnKpTestCloud" class="btn btn-secondary btn-sm">ทดสอบการเชื่อมต่อ</button>
+                <button type="submit" id="btnKpSaveCloud" class="btn btn-primary btn-sm">บันทึกการตั้งค่า</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="kp-card">
+            <div class="kp-card-head">
+              <strong>ซิงค์รายชื่อระหว่างคอมกับมือถือ & คัดลอกชุดตั้งค่า</strong>
+            </div>
+            <p class="kp-desc">ตั้งค่าบนคอมครั้งเดียว แล้วกด "คัดลอกชุดตั้งค่า" ส่งเข้า LINE ไปวางในแอปมือถือได้ทันที ไม่ต้องพิมพ์คีย์ใหม่</p>
+            <div class="kp-actions-row">
+              <button type="button" id="btnKpCopyBundle" class="btn btn-secondary btn-sm">
+                <svg class="ic"><use href="#i-copy"/></svg>
+                คัดลอกชุดตั้งค่า
+              </button>
+              <button type="button" id="btnKpTogglePaste" class="btn btn-secondary btn-sm">
+                <svg class="ic"><use href="#i-download"/></svg>
+                วางชุดตั้งค่าจากอีกเครื่อง
+              </button>
+              <button type="button" id="btnKpPushRoom" class="btn btn-secondary btn-sm">
+                <svg class="ic"><use href="#i-upload"/></svg>
+                ส่งรายชื่อขึ้นคลาวด์
+              </button>
+              <button type="button" id="btnKpPullRoom" class="btn btn-secondary btn-sm">
+                <svg class="ic"><use href="#i-refresh"/></svg>
+                ดึงรายชื่อจากคลาวด์
+              </button>
+            </div>
+            <div id="kpBundleBox" class="kp-bundle-box" hidden>
+              <textarea id="fKpBundleInput" rows="3" placeholder="วางโค้ดตั้งค่าที่คัดลอกมาจากอีกเครื่องที่นี่..."></textarea>
+              <div class="kp-actions-row">
+                <button type="button" id="btnKpApplyBundle" class="btn btn-primary btn-sm">นำเข้าชุดตั้งค่านี้</button>
+                <button type="button" id="btnKpCancelBundle" class="btn btn-ghost btn-sm">ยกเลิก</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: 3-Minute Setup Guide + SQL + Android Raw Log -->
+        <div class="kp-panel" id="kptab-guide">
+          <div class="kp-card">
+            <strong>วิธีตั้งค่าให้ K PLUS ขึ้นเว็บอัตโนมัติ (ฟรี 0 บาท ใช้เวลา ~3 นาที)</strong>
+            <ol class="upd-steps kp-guide-steps">
+              <li><strong>สร้างโปรเจกต์ Supabase ฟรี:</strong> สมัครฟรีที่ <code>supabase.com</code> → กด <code>New Project</code> → เข้าเมนู <code>SQL Editor</code> → กดปุ่ม <strong>คัดลอก SQL</strong> ด้านล่างไปวางแล้วกด <strong>Run</strong> (ทำครั้งเดียว)</li>
+              <li><strong>กรอกคีย์ในแท็บ "ซิงค์ขึ้นเว็บฟรี":</strong> ไปที่ <code>Project Settings → API</code> คัดลอก <strong>Project URL</strong> และ <strong>anon key</strong> มากรอก พร้อมตั้ง Room Code & Sync Secret แล้วกดบันทึก</li>
+              <li><strong>เปิดสิทธิ์บนมือถือ Android:</strong> ติดตั้ง <code>HanKun-v1.2.0.apk</code> บนมือถือเครื่องที่มีแอป <strong>K PLUS</strong> → เปิดหน้านี้แล้วกดปุ่ม <strong>เปิดสิทธิ์</strong> เพื่ออนุญาต Notification Access ให้แอป <strong>"หารกัน"</strong> → วางชุดตั้งค่าเดียวกัน → แนะนำตั้งค่าแบตเตอรี่ของแอปเป็น <code>ไม่จำกัด (Unrestricted)</code></li>
+              <li><strong>ใช้งานจริง:</strong> กด <strong>"ใส่เศษสตางค์ (.01, .02...)"</strong> แล้วส่ง QR พร้อมเพย์ให้เพื่อน → ทันทีที่เพื่อนโอนเข้า K PLUS มือถือจะจับยอดและส่งขึ้นเว็บตัดสถานะเป็น <strong>"จ่ายแล้ว"</strong> อัตโนมัติภายใน ~5 วินาที!</li>
+            </ol>
+          </div>
+
+          <div class="kp-card">
+            <div class="kp-card-head">
+              <strong>SQL สร้างตารางบน Supabase (วางแล้วกด Run ครั้งเดียว)</strong>
+              <button type="button" id="btnKpCopySql" class="btn btn-primary btn-xs">
+                <svg class="ic"><use href="#i-copy"/></svg>
+                คัดลอก SQL
+              </button>
+            </div>
+            <pre id="kpSqlPre" class="kp-sql-pre"></pre>
+          </div>
+
+          <div class="kp-card android-only">
+            <div class="kp-card-head">
+              <strong>บันทึกแจ้งเตือน K PLUS ล่าสุดบนมือถือนี้ (สำหรับตรวจสอบ)</strong>
+              <button type="button" id="btnKpRefreshLog" class="btn btn-ghost btn-xs">รีเฟรช</button>
+            </div>
+            <div id="kpRawLogList" class="kp-raw-log"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost btn-sm" data-close="modalKPlus">ปิด</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Stack -->
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
@@ -1175,6 +1376,7 @@
   <script defer src="js/qrcode.js"></script>
   <script defer src="js/promptpay.js"></script>
   <script defer src="js/storage.js"></script>
+  <script defer src="js/kplus-sync.js"></script>
   <script defer src="js/app.js"></script>
   <script defer src="js/version.js"></script>
   <script defer src="js/pwa.js"></script>
